@@ -186,7 +186,7 @@ end
 
         i_small = i_small_start - i_small_step
         j_small = j_small_start - j_small_step
-        for i in eachnode(dg)
+        for node_small in eachnode(dg)
             i_small += i_small_step
             j_small += j_small_step
 
@@ -201,15 +201,17 @@ end
 
                 i_large = i_large_start - i_large_step
                 j_large = j_large_start - j_large_step
-                for j in eachnode(dg)
+                for node_large in eachnode(dg)
                     i_large += i_large_step
                     j_large += j_large_step
 
                     # `mortar_weights` is defined in mortar reference coordinates, so it
                     # has to be indexed with the traversal counters. Using the element-local
                     # face indices instead would pair mirror-image subcells whenever the large
-                    # side is traversed backwards, i.e., for `:i_backward in large_indices`.
-                    weight = mortar_weights[j, i, small_element_index]
+                    # side is traversed backwards, i.e., for
+                    # `NodeIndex.IBackward in large_indices`.
+                    weight = mortar_weights[node_large, node_small,
+                                            small_element_index]
                     !iszero(weight) || continue
 
                     u_large = get_node_vars(u, equations, dg, i_large, j_large,
@@ -218,7 +220,7 @@ end
                     lambda = max_abs_speed_naive(u_small, u_large,
                                                  normal_direction_small,
                                                  equations)
-                    lambda_small = weight * lambda / mortar_weights_sums[i, 1]
+                    lambda_small = weight * lambda / mortar_weights_sums[node_small, 1]
                     if small_direction == 1
                         lambda1[i_small, j_small, small_element] += lambda_small
                     elseif small_direction == 2
@@ -229,7 +231,7 @@ end
                         lambda2[i_small, j_small + 1, small_element] += lambda_small
                     end
 
-                    lambda_large = weight * lambda / mortar_weights_sums[j, 2]
+                    lambda_large = weight * lambda / mortar_weights_sums[node_large, 2]
                     if large_direction == 1
                         lambda1[i_large, j_large, large_element] += lambda_large
                     elseif large_direction == 2

@@ -1083,6 +1083,20 @@ function TreeMPIInterfaceContainer2D{uEltype}(capacity::Integer, n_variables,
                                                 remote_sides, _u)
 end
 
+# Check whether the arrays in `mpi_interfaces` have the axes we assume it must have in the
+# inner loops of Trixi.jl.
+function check_axes(mpi_interfaces::TreeMPIInterfaceContainer2D, equations, solver::DG,
+                    cache)
+    check_axes(mpi_interfaces.u,
+               (Base.OneTo(2), eachvariable(equations),
+                eachnode(solver),
+                eachmpiinterface(solver, cache)))
+    check_axes(mpi_interfaces.local_neighbor_ids, (eachmpiinterface(solver, cache),))
+    check_axes(mpi_interfaces.orientations, (eachmpiinterface(solver, cache),))
+    check_axes(mpi_interfaces.remote_sides, (eachmpiinterface(solver, cache),))
+    return nothing
+end
+
 # Create MPI interface container and initialize MPI interface data in `elements`.
 function init_mpi_interfaces(cell_ids, mesh::TreeMesh2D,
                              elements::TreeElementContainer2D)
@@ -1270,6 +1284,29 @@ function TreeMPIL2MortarContainer2D{uEltype}(capacity::Integer, n_variables,
                                                local_neighbor_positions,
                                                large_sides, orientations,
                                                _u_upper, _u_lower)
+end
+
+# Check whether the arrays in `mpi_mortars` have the axes we assume it must have in the
+# inner loops of Trixi.jl.
+function check_axes(mpi_mortars::TreeMPIL2MortarContainer2D, equations, solver::DG,
+                    cache)
+    u_mortar_axes = (Base.OneTo(2), eachvariable(equations),
+                     eachnode(solver),
+                     eachmpimortar(solver, cache))
+    check_axes(mpi_mortars.u_upper, u_mortar_axes)
+    check_axes(mpi_mortars.u_lower, u_mortar_axes)
+    check_axes(mpi_mortars.local_neighbor_ids, (eachmpimortar(solver, cache),))
+    check_axes(mpi_mortars.local_neighbor_positions, (eachmpimortar(solver, cache),))
+    check_axes(mpi_mortars.large_sides, (eachmpimortar(solver, cache),))
+    check_axes(mpi_mortars.orientations, (eachmpimortar(solver, cache),))
+
+    # Thread-local storage used for the mortar fluxes
+    fstar_axes = (eachvariable(equations), eachnode(solver))
+    check_axes_threaded(cache.fstar_primary_upper_threaded, fstar_axes)
+    check_axes_threaded(cache.fstar_primary_lower_threaded, fstar_axes)
+    check_axes_threaded(cache.fstar_secondary_upper_threaded, fstar_axes)
+    check_axes_threaded(cache.fstar_secondary_lower_threaded, fstar_axes)
+    return nothing
 end
 
 # Create MPI mortar container and initialize MPI mortar data in `elements`.
@@ -1618,6 +1655,13 @@ function Base.resize!(fluxes::ContainerAntidiffusiveFlux2D, capacity)
                                                (n_variables, n_nodes, n_nodes + 1,
                                                 capacity))
 
+    # The antidiffusive fluxes at the element interfaces are not computed but
+    # assumed to be zero, see `calcflux_antidiffusive!`
+    reset_antidiffusive_fluxes!(fluxes.antidiffusive_flux1_L,
+                                fluxes.antidiffusive_flux1_R,
+                                fluxes.antidiffusive_flux2_L,
+                                fluxes.antidiffusive_flux2_R)
+
     resize!(_surface_flux_values_high_order, n_variables * n_nodes * 2 * 2 * capacity)
     fluxes.surface_flux_values_high_order = unsafe_wrap(Array,
                                                         pointer(_surface_flux_values_high_order),
@@ -1625,13 +1669,6 @@ function Base.resize!(fluxes::ContainerAntidiffusiveFlux2D, capacity)
                                                          capacity))
 
     return nothing
-end
-
-function reset_antidiffusive_fluxes!(fluxes::ContainerAntidiffusiveFlux2D)
-    return reset_antidiffusive_fluxes!(fluxes.antidiffusive_flux1_L,
-                                       fluxes.antidiffusive_flux1_R,
-                                       fluxes.antidiffusive_flux2_L,
-                                       fluxes.antidiffusive_flux2_R)
 end
 
 function reset_antidiffusive_fluxes!(antidiffusive_flux1_L, antidiffusive_flux1_R,
@@ -1652,8 +1689,8 @@ function reset_antidiffusive_fluxes!(antidiffusive_flux1_L, antidiffusive_flux1_
     return nothing
 end
 
-function reinitialize_containers!(mesh::Union{TreeMesh{2}, TreeMesh{3}}, equations,
-                                  dg::Union{DGSEM, BlockFV}, cache)
+function reinit_containers!(mesh::Union{TreeMesh{2}, TreeMesh{3}}, equations,
+                            dg::Union{DGSEM, BlockFV}, cache)
     # Get new list of leaf cells
     leaf_cell_ids = local_leaf_cells(mesh.tree)
     n_cells = length(leaf_cell_ids)
@@ -1664,9 +1701,7 @@ function reinitialize_containers!(mesh::Union{TreeMesh{2}, TreeMesh{3}}, equatio
     init_elements!(elements, leaf_cell_ids, mesh, dg.basis)
 
     # Resize volume integral and related datastructures
-    @unpack volume_integral = dg
-    resize_volume_integral_cache!(cache, mesh, volume_integral, n_cells)
-    reinit_volume_integral_cache!(cache, mesh, dg, volume_integral, n_cells)
+    reinit_cache_all_volume_integrals!(cache, mesh, dg, n_cells)
 
     # re-initialize interfaces container
     @unpack interfaces = cache
@@ -1683,7 +1718,7 @@ function reinitialize_containers!(mesh::Union{TreeMesh{2}, TreeMesh{3}}, equatio
     resize!(mortars, count_required_mortars(mesh, leaf_cell_ids))
     init_mortars!(mortars, elements, mesh)
 
-    precompute_n_mortars_per_nodes!(volume_integral, dg, cache, mesh)
+    precompute_n_mortars_per_nodes!(dg.volume_integral, dg, cache, mesh)
 
     if mpi_isparallel() # currently only implemented for 2D
         # re-initialize mpi_interfaces container

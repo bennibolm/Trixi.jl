@@ -19,9 +19,11 @@ called with [`VolumeIntegralSubcellLimiting`](@ref).
 
 - Rueda-Ramírez, Pazner, Gassner (2022)
   Subcell Limiting Strategies for Discontinuous Galerkin Spectral Element Methods
+  [arXiv: 2202.00576](https://arxiv.org/abs/2202.00576)
   [DOI: 10.1016/j.compfluid.2022.105627](https://doi.org/10.1016/j.compfluid.2022.105627)
-- Pazner (2020)
+- Pazner (2021)
   Sparse invariant domain preserving discontinuous Galerkin methods with subcell convex limiting
+  [arXiv: 2004.08503](https://arxiv.org/abs/2004.08503)
   [DOI: 10.1016/j.cma.2021.113876](https://doi.org/10.1016/j.cma.2021.113876)
 """
 struct SubcellLimiterIDPCorrection end
@@ -68,7 +70,7 @@ function (limiter!::SubcellLimiterIDPCorrection)(u_ode, semi, t, dt,
     perform_idp_correction!(u, dt, mesh, equations, solver,
                             solver.volume_integral, cache)
 
-    if solver.mortar isa Trixi.LobattoLegendreMortarIDP &&
+    if solver.mortar isa LobattoLegendreMortarIDP &&
        !(solver.mortar.pure_low_order)
         @trixi_timeit timer() "mortar blending factors" if isnothing(indicator)
             calc_mortar_limiting_factor!(u, semi, t, dt)

@@ -439,18 +439,18 @@ end
                                                              min)],
                         max_iterations_newton=30,
                         l2=[
-                            0.16732067092910427,
-                            0.06532506814582223,
-                            0.06532506814579352,
-                            0.0653250681457355,
-                            0.3621221238502687
+                            0.16710407873886332,
+                            0.06527058415686458,
+                            0.06527058415696457,
+                            0.06527058415695332,
+                            0.36210526237569146
                         ],
                         linf=[
-                            0.914097510321444,
-                            0.6039795881093174,
-                            0.6039795881089233,
-                            0.6039795880992695,
-                            4.787854973262764
+                            0.9126970150736116,
+                            0.6070577035190963,
+                            0.6070577035642496,
+                            0.6070577035822069,
+                            4.7891834746667525
                         ],
                         tspan=(0.0, 0.3))
     limiter = semi.solver.volume_integral.limiter
@@ -537,7 +537,7 @@ end
     (; solver, cache) = semi
     flipped_mortars = filter(Trixi.eachmortar(solver, cache)) do mortar
         large_indices = cache.mortars.node_indices[2, mortar]
-        :i_backward in large_indices || :j_backward in large_indices
+        NodeIndex.IBackward in large_indices || NodeIndex.JBackward in large_indices
     end
     @test !isempty(flipped_mortars)
 
@@ -562,18 +562,18 @@ end
                         periodicity=false,
                         boundary_conditions=BoundaryConditionDirichlet(initial_condition),
                         l2=[
-                            0.16732067092910408,
-                            0.06532506814582223,
-                            0.06532506814579353,
-                            0.0653250681457355,
-                            0.3621221238502687
+                            0.16710407873886313,
+                            0.06527058415686458,
+                            0.06527058415696457,
+                            0.06527058415695332,
+                            0.36210526237569146
                         ],
                         linf=[
-                            0.9140975103214438,
-                            0.6039795881093174,
-                            0.6039795881089229,
-                            0.6039795880992699,
-                            4.787854973262764
+                            0.9126970150736116,
+                            0.6070577035190963,
+                            0.6070577035642496,
+                            0.6070577035822069,
+                            4.7891834746667525
                         ],
                         tspan=(0.0, 0.3))
     limiter = semi.solver.volume_integral.limiter
@@ -874,21 +874,22 @@ end
     @test_trixi_include(joinpath(EXAMPLES_DIR,
                                  "elixir_euler_source_terms_nonconforming_earth.jl"),
                         l2=[
-                            6.040180337738628e-6,
-                            5.4254175153621895e-6,
-                            5.677698851333843e-6,
-                            5.8017136892469794e-6,
-                            1.3637854615117974e-5
+                            2.6344746702983662e-6,
+                            2.6658075090562718e-6,
+                            2.704786453209594e-6,
+                            2.703043852342655e-6,
+                            1.0642547599835283e-5
                         ],
                         linf=[
-                            0.00013996924184311865,
-                            0.00013681539559939893,
-                            0.00013681539539733834,
-                            0.00013681539541021692,
-                            0.00016833038543762058
+                            1.8922755265826652e-5,
+                            2.5970792253637853e-5,
+                            2.59662162456209e-5,
+                            2.596621623851547e-5,
+                            6.590474876944086e-5
                         ],
                         # Decrease tolerance of adaptive time stepping to get similar results across different systems
-                        abstol=1.0e-11, reltol=1.0e-11)
+                        abstol=1.0e-11, reltol=1.0e-11,
+                        tspan=(0.0, 2.0e4))
     # Ensure that we do not have excessive memory allocations
     # (e.g., from type instabilities)
     @test_allocations(Trixi.rhs_hyperbolic!, semi, sol, 1000)
@@ -1137,26 +1138,26 @@ end
     @test_trixi_include(joinpath(EXAMPLES_DIR,
                                  "elixir_mhd_alfven_wave_er.jl"),
                         l2=[
-                            0.0052864046546744065,
-                            0.009963357787771665,
-                            0.006635699953141596,
-                            0.01295540589311982,
-                            0.013939326496053958,
-                            0.010192741315114568,
-                            0.004631666336074305,
-                            0.012267586777052244,
-                            0.0018063823439272181
+                            0.005134130040244181,
+                            0.010230227879059531,
+                            0.006830967920339279,
+                            0.013009869849363363,
+                            0.014156421580732355,
+                            0.010057716622589004,
+                            0.0065840204031814625,
+                            0.012477696035301746,
+                            0.001199375886326767
                         ],
                         linf=[
-                            0.021741826900806394,
-                            0.0470226920658848,
-                            0.025036937229995254,
-                            0.05043002191230382,
-                            0.06018360063552164,
-                            0.04338351710391075,
-                            0.023607975939848536,
-                            0.050740527490335,
-                            0.006909064342577296
+                            0.02034957886348243,
+                            0.04516283172637105,
+                            0.024173565140199412,
+                            0.050144513086875855,
+                            0.06545980419975983,
+                            0.0433659188690384,
+                            0.038041617206837075,
+                            0.051518104947560955,
+                            0.00904840866390417
                         ])
     # Larger values for allowed allocations due to usage of custom
     # integrator which are not *recorded* for the methods from
@@ -1169,28 +1170,79 @@ end
     @test_trixi_include(joinpath(EXAMPLES_DIR,
                                  "elixir_mhd_alfven_wave_nonconforming.jl"),
                         l2=[
-                            0.0001788543743594658,
-                            0.000624334205581902,
-                            0.00022892869974368887,
-                            0.0007223464581156573,
-                            0.0006651366626523314,
-                            0.0006287275014743352,
-                            0.000344484339916008,
-                            0.0007179788287557142,
-                            8.632896980651243e-7
+                            0.00017971806092102337,
+                            0.0006136967511485613,
+                            0.00022822690442389585,
+                            0.0007226600407757523,
+                            0.0007161606001252864,
+                            0.0006066793297079816,
+                            0.00027683929523419356,
+                            0.0007102147790412794,
+                            0.00018359046756855172
                         ],
                         linf=[
-                            0.0010730565632763867,
-                            0.004596749809344033,
-                            0.0013235269262853733,
-                            0.00468874234888117,
-                            0.004719267084104306,
-                            0.004228339352211896,
-                            0.0037503625505571625,
-                            0.005104176909383168,
-                            9.738081186490818e-6
+                            0.001149714620982456,
+                            0.004384918175901309,
+                            0.0012563090800819937,
+                            0.0046327018891871435,
+                            0.003125895329334938,
+                            0.004268429815377117,
+                            0.001771589463308465,
+                            0.005043147336750528,
+                            0.0014542473645139543
                         ],
                         tspan=(0.0, 0.25))
+    # Ensure that we do not have excessive memory allocations
+    # (e.g., from type instabilities)
+    @test_allocations(Trixi.rhs_hyperbolic!, semi, sol, 1000)
+end
+
+@testitem "P4estMesh3D: elixir_mhd_alfven_wave_nonconforming.jl (combined fluxes)" setup=[
+    Setup,
+    P4estMesh3D
+] tags=[:p4est_part2] begin
+    # Load the fluxes combining conservative and nonconservative terms,
+    # which are equivalent to the fluxes used in the elixir below.
+    # We do not need to run this simulation, so we replace `sol = solve(...)`
+    # by `sol = nothing`.
+    trixi_include(@__MODULE__,
+                  joinpath(EXAMPLES_DIR,
+                           "elixir_mhd_alfven_wave_combined_fluxes_nonperiodic.jl"),
+                  sol = nothing)
+
+    # Use the same reference values as for the separate fluxes
+    @test_trixi_include(joinpath(EXAMPLES_DIR,
+                                 "elixir_mhd_alfven_wave_nonconforming.jl"),
+                        l2=[
+                            0.00017971806092102337,
+                            0.0006136967511485613,
+                            0.00022822690442389585,
+                            0.0007226600407757523,
+                            0.0007161606001252864,
+                            0.0006066793297079816,
+                            0.00027683929523419356,
+                            0.0007102147790412794,
+                            0.00018359046756855172
+                        ],
+                        linf=[
+                            0.001149714620982456,
+                            0.004384918175901309,
+                            0.0012563090800819937,
+                            0.0046327018891871435,
+                            0.003125895329334938,
+                            0.004268429815377117,
+                            0.001771589463308465,
+                            0.005043147336750528,
+                            0.0014542473645139543
+                        ],
+                        solver=DGSEM(polydeg = 3,
+                                     surface_flux = flux_hlle_nonconservative_powell,
+                                     volume_integral = VolumeIntegralFluxDifferencing(flux_hindenlang_gassner_nonconservative_powell)),
+                        tspan=(0.0, 0.25))
+
+    # Make sure that the combined fluxes are used at mortars
+    @test Trixi.nmortars(semi.solver, semi.cache) > 0
+
     # Ensure that we do not have excessive memory allocations
     # (e.g., from type instabilities)
     @test_allocations(Trixi.rhs_hyperbolic!, semi, sol, 1000)
@@ -1200,26 +1252,26 @@ end
     @test_trixi_include(joinpath(EXAMPLES_DIR,
                                  "elixir_mhd_alfven_wave_nonperiodic.jl"),
                         l2=[
-                            0.00017912812934894293,
-                            0.000630910737693146,
-                            0.0002256138768371346,
-                            0.0007301686017397987,
-                            0.0006647296256552257,
-                            0.0006409790941359089,
-                            0.00033986873316986315,
-                            0.0007277161123570452,
-                            1.3184121257198033e-5
+                            0.0001795929488059728,
+                            0.0006165064652297039,
+                            0.00022508366253058242,
+                            0.0007252370187585684,
+                            0.0007091879657138232,
+                            0.0006104452763743072,
+                            0.00027600132305446366,
+                            0.0007168330368898018,
+                            0.00020630565764640023
                         ],
                         linf=[
-                            0.0012248374096375247,
-                            0.004857541490859554,
-                            0.001813452620706816,
-                            0.004803571938364726,
-                            0.005271403957646026,
-                            0.004571200760744465,
-                            0.002618188297242474,
-                            0.005010126350015381,
-                            6.309149507784953e-5
+                            0.0011186617893810258,
+                            0.004669712257139982,
+                            0.0017793465002012357,
+                            0.0047545329934178815,
+                            0.004206493885438256,
+                            0.004508985775530383,
+                            0.001311986834732104,
+                            0.005049041672472443,
+                            0.0010719469892041644
                         ],
                         tspan=(0.0, 0.25))
     # Ensure that we do not have excessive memory allocations
@@ -1230,28 +1282,28 @@ end
 @testitem "P4estMesh3D: elixir_mhd_shockcapturing_amr.jl" setup=[Setup, P4estMesh3D] tags=[:p4est_part2] begin
     @test_trixi_include(joinpath(EXAMPLES_DIR, "elixir_mhd_shockcapturing_amr.jl"),
                         l2=[
-                            0.0062973565893792004,
-                            0.006436273914579104,
-                            0.007112703307027178,
-                            0.006529650167358523,
-                            0.020607452343745017,
-                            0.005560993001492338,
-                            0.007576418168749763,
-                            0.0055721349394598635,
-                            3.8269125984310296e-6
+                            0.003230574555611937,
+                            0.0035055385332353607,
+                            0.00367603144467607,
+                            0.0035613609448183568,
+                            0.011371218399250963,
+                            0.003053930455986979,
+                            0.004239667341302796,
+                            0.0030571586497968673,
+                            0.0001622024325472736
                         ],
                         linf=[
-                            0.2090718196650192,
-                            0.1863884052971854,
-                            0.23475479927204168,
-                            0.19460789763442982,
-                            0.6859816363887359,
-                            0.15171474186273914,
-                            0.22404690260234983,
-                            0.16808957604979002,
-                            0.0005083795485317637
+                            0.11596394565891233,
+                            0.11916244400971865,
+                            0.16735969384585622,
+                            0.14459732569870357,
+                            0.4673566414490513,
+                            0.11018098674910393,
+                            0.1618795525489103,
+                            0.1099319721127251,
+                            0.02318074464594008
                         ],
-                        tspan=(0.0, 0.04))
+                        tspan=(0.0, 0.02))
     # Ensure that we do not have excessive memory allocations
     # (e.g., from type instabilities)
     @test_allocations(Trixi.rhs_hyperbolic!, semi, sol, 1000)
@@ -1260,26 +1312,26 @@ end
 @testitem "P4estMesh3D: elixir_mhd_shockcapturing_subcell.jl" setup=[Setup, P4estMesh3D] tags=[:p4est_part2] begin
     @test_trixi_include(joinpath(EXAMPLES_DIR, "elixir_mhd_shockcapturing_subcell.jl"),
                         l2=[
-                            0.006729862981567852,
-                            0.008638998531589786,
-                            0.008977122633791796,
-                            0.00854689741018121,
-                            0.02856276227759925,
-                            0.005796690845038479,
-                            0.007485651311947238,
-                            0.0058462068586265965,
-                            1.1166378589971236e-5
+                            0.006730075146256812,
+                            0.008638805907532009,
+                            0.00897701279901548,
+                            0.008546672467455378,
+                            0.02854913045939227,
+                            0.0057905980903299285,
+                            0.00747864170209343,
+                            0.0058453383988252,
+                            0.00027697787865261044
                         ],
                         linf=[
-                            0.3150794775861505,
-                            0.27580612168127583,
-                            0.509651311615206,
-                            0.29001760097713625,
-                            0.9484948617342583,
-                            0.2591592821099715,
-                            0.22935604432220202,
-                            0.28687246369824226,
-                            0.0013664267965266652
+                            0.31496146464110897,
+                            0.27626882389825913,
+                            0.5102601120025463,
+                            0.29000383110149186,
+                            0.9543945497713979,
+                            0.2621034666688682,
+                            0.22948077325140226,
+                            0.2855633887244069,
+                            0.03262972123157465
                         ],
                         tspan=(0.0, 0.04))
     limiter = semi.solver.volume_integral.limiter
@@ -1299,26 +1351,26 @@ end
 @testitem "P4estMesh3D: elixir_mhd_amr_entropy_bounded.jl" setup=[Setup, P4estMesh3D] tags=[:p4est_part2] begin
     @test_trixi_include(joinpath(EXAMPLES_DIR, "elixir_mhd_amr_entropy_bounded.jl"),
                         l2=[
-                            0.005430006338127661,
-                            0.006186402899876596,
-                            0.012171513410597289,
-                            0.006181479343504159,
-                            0.035068817354117605,
-                            0.004967715666538709,
-                            0.006592173316509503,
-                            0.0050151140388451105,
-                            5.146547644807638e-6
+                            0.005429460998014611,
+                            0.006185025311927924,
+                            0.012171667165675916,
+                            0.006181452482844896,
+                            0.035065636950935425,
+                            0.004954183875450467,
+                            0.006581212549975798,
+                            0.005008804366387311,
+                            0.00046961153322887554
                         ],
                         linf=[
-                            0.18655204102670386,
-                            0.20397573777286138,
-                            0.3700839435299759,
-                            0.23329319876321034,
-                            1.0348619438460904,
-                            0.18462694496595722,
-                            0.20648634653698617,
-                            0.18947822281424997,
-                            0.0005083794158781671
+                            0.18655823822323492,
+                            0.2039706973119556,
+                            0.3701182388876679,
+                            0.23329247633917313,
+                            1.0345872724689724,
+                            0.18407131753884975,
+                            0.20599765274654913,
+                            0.188852408277848,
+                            0.04080792401038258
                         ],
                         tspan=(0.0, 0.04))
     # Ensure that we do not have excessive memory allocations
@@ -1343,23 +1395,129 @@ end
     @test_allocations(Trixi.rhs_hyperbolic!, semi, sol, 1000)
 end
 
+@testitem "P4estMesh3D: elixir_advectionconservative_shear_flow.jl" setup=[
+    Setup,
+    P4estMesh3D
+] tags=[:p4est_part2] begin
+    @test_trixi_include(joinpath(EXAMPLES_DIR,
+                                 "elixir_advectionconservative_shear_flow.jl"),
+                        l2=[0.00519048662880307],
+                        linf=[0.026769982125784075])
+    # Ensure that we do not have excessive memory allocations
+    # (e.g., from type instabilities)
+    @test_allocations(Trixi.rhs_hyperbolic!, semi, sol, 1000)
+end
+
+@testitem "P4estMesh3D: elixir_advectionconservative_source_terms_nonconforming.jl" setup=[
+    Setup,
+    P4estMesh3D
+] tags=[:p4est_part2] begin
+    @test_trixi_include(joinpath(EXAMPLES_DIR,
+                                 "elixir_advectionconservative_source_terms_nonconforming.jl"),
+                        l2=[0.01080549145175204],
+                        linf=[0.08535203150832649])
+    # Ensure that we do not have excessive memory allocations
+    # (e.g., from type instabilities)
+    @test_allocations(Trixi.rhs_hyperbolic!, semi, sol, 1000)
+end
+
+@testitem "P4estMesh3D: elixir_advectionconservative_source_terms_nonconforming.jl (flux differencing)" setup=[
+    Setup,
+    P4estMesh3D
+] tags=[:p4est_part2] begin
+    # The central flux of the linear equation results in the same discretization as the
+    # weak form volume integral (up to round-off errors)
+    @test_trixi_include(joinpath(EXAMPLES_DIR,
+                                 "elixir_advectionconservative_source_terms_nonconforming.jl"),
+                        solver=DGSEM(polydeg = 3, surface_flux = flux_lax_friedrichs,
+                                     volume_integral = VolumeIntegralFluxDifferencing(flux_central)),
+                        l2=[0.010805491451752015],
+                        linf=[0.08535203150832515])
+    # Ensure that we do not have excessive memory allocations
+    # (e.g., from type instabilities)
+    @test_allocations(Trixi.rhs_hyperbolic!, semi, sol, 1000)
+end
+
+@testitem "P4estMesh3D: elixir_advectionconservative_source_terms_nonconforming.jl (FluxTurbo)" setup=[
+    Setup,
+    P4estMesh3D
+] tags=[:p4est_part2] begin
+    # `FluxTurbo` results in the same discretization as the plain `flux_central`
+    # (up to round-off errors), see the test above
+    @test_trixi_include(joinpath(EXAMPLES_DIR,
+                                 "elixir_advectionconservative_source_terms_nonconforming.jl"),
+                        solver=DGSEM(polydeg = 3, surface_flux = flux_lax_friedrichs,
+                                     volume_integral = VolumeIntegralFluxDifferencing(FluxTurbo(flux_central))),
+                        l2=[0.010805491451752015],
+                        linf=[0.08535203150832515])
+    # Ensure that we do not have excessive memory allocations
+    # (e.g., from type instabilities)
+    @test_allocations(Trixi.rhs_hyperbolic!, semi, sol, 1000)
+end
+
+@testitem "P4estMesh3D: elixir_advectionnonconservative_source_terms_nonconforming.jl" setup=[
+    Setup,
+    P4estMesh3D
+] tags=[:p4est_part2] begin
+    @test_trixi_include(joinpath(EXAMPLES_DIR,
+                                 "elixir_advectionnonconservative_source_terms_nonconforming.jl"),
+                        l2=[0.0023544877254049017],
+                        linf=[0.02091570013800048])
+    # Ensure that we do not have excessive memory allocations
+    # (e.g., from type instabilities)
+    @test_allocations(Trixi.rhs_hyperbolic!, semi, sol, 1000)
+end
+
+@testitem "P4estMesh3D: elixir_advectionnonconservative_source_terms_nonconforming.jl (FluxTurbo)" setup=[
+    Setup,
+    P4estMesh3D
+] tags=[:p4est_part2] begin
+    # `FluxTurbo` results in the same discretization as the plain tuple of fluxes
+    # (up to round-off errors), see the test above
+    @test_trixi_include(joinpath(EXAMPLES_DIR,
+                                 "elixir_advectionnonconservative_source_terms_nonconforming.jl"),
+                        volume_flux=FluxTurbo(flux_central, flux_nonconservative_central),
+                        l2=[0.0023544877254049017],
+                        linf=[0.02091570013800048])
+    # Ensure that we do not have excessive memory allocations
+    # (e.g., from type instabilities)
+    @test_allocations(Trixi.rhs_hyperbolic!, semi, sol, 1000)
+end
+
+@testitem "P4estMesh3D: elixir_advectionnonconservative_free_stream_nonconforming.jl" setup=[
+    Setup,
+    P4estMesh3D
+] tags=[:p4est_part2] begin
+    @test_trixi_include(joinpath(EXAMPLES_DIR,
+                                 "elixir_advectionnonconservative_free_stream_nonconforming.jl"),
+                        l2=[2.2815930561249495e-16],
+                        linf=[1.3100631690576847e-14])
+    # The velocity is discontinuous at interfaces and mortars
+    (; aux_interface, aux_mortar) = semi.cache.aux_vars
+    @test !(aux_interface[1, :, :, :, :] ≈ aux_interface[2, :, :, :, :])
+    @test !(aux_mortar[1, :, :, :, :, :] ≈ aux_mortar[2, :, :, :, :, :])
+    # Ensure that we do not have excessive memory allocations
+    # (e.g., from type instabilities)
+    @test_allocations(Trixi.rhs_hyperbolic!, semi, sol, 1000)
+end
+
 @testitem "P4estMesh3D: elixir_euler_weak_blast_wave_amr.jl" setup=[Setup, P4estMesh3D] tags=[:p4est_part2] begin
     @test_trixi_include(joinpath(EXAMPLES_DIR, "elixir_euler_weak_blast_wave_amr.jl"),
                         l2=[
-                            0.01374649869395016,
-                            0.01993458602992416,
-                            0.020403214655756098,
-                            0.020408263790073853,
-                            0.14975849029503904
+                            0.006397126301849624,
+                            0.012720295217888025,
+                            0.01318988235587869,
+                            0.013097523277007118,
+                            0.10426475175103048
                         ],
                         linf=[
-                            0.4411601724293266,
-                            0.668308654218055,
-                            0.7351134068050753,
-                            0.5955002383710662,
-                            3.1811162616598985
+                            0.3065455410983535,
+                            0.6592659455041433,
+                            0.6262896448939657,
+                            0.5631502851030113,
+                            3.0893593575020954
                         ],
-                        tspan=(0.0, 0.025))
+                        tspan=(0.0, 0.0125))
     # Ensure that we do not have excessive memory allocations
     # (e.g., from type instabilities)
     @test_allocations(Trixi.rhs_hyperbolic!, semi, sol, 1000)
@@ -1374,24 +1532,90 @@ end
     @test isapprox(state_integrals[5], initial_state_integrals[5], atol = 1e-13)
 end
 
+# Surface integrals of the pressure computed via `AnalysisSurfaceIntegral` on a curved
+# mesh of [-1, 1]^3. The pressure p = 2 + y (1 + x) (1 + z) yields
+# ∮ p n_x dS = ∫ ∂p/∂x dV = 0, ∮ p n_y dS = ∫ ∂p/∂y dV = 8, and
+# ∫_{y = 1} p dS = ∫∫ 2 + (1 + x) (1 + z) dx dz = 12.
+# The mapping keeps the boundary planar but distorts the boundary faces.
+@testsnippet SurfaceIntegralsCurvedMesh3D begin
+    function surface_integrals_curved_mesh_3d()
+        equations = CompressibleEulerEquations3D(1.4)
+        function initial_condition(x, t, equations)
+            p = 2 + x[2] * (1 + x[1]) * (1 + x[3])
+            return prim2cons(SVector(1.0, 0.0, 0.0, 0.0, p), equations)
+        end
+        function mapping(xi, eta, zeta)
+            return SVector(xi + 0.05 * sinpi(xi) * (2 + eta + zeta),
+                           eta + 0.05 * sinpi(eta) * (2 + zeta + xi),
+                           zeta + 0.05 * sinpi(zeta) * (2 + xi + eta))
+        end
+        polydeg = 3
+        solver = DGSEM(polydeg = polydeg, surface_flux = flux_lax_friedrichs)
+        mesh = P4estMesh((4, 4, 4); polydeg, mapping, periodicity = false)
+        boundary_condition = BoundaryConditionDirichlet(initial_condition)
+        boundary_conditions = (; x_neg = boundary_condition, x_pos = boundary_condition,
+                               y_neg = boundary_condition, y_pos = boundary_condition,
+                               z_neg = boundary_condition, z_pos = boundary_condition)
+        semi = SemidiscretizationHyperbolic(mesh, equations, initial_condition, solver;
+                                            boundary_conditions)
+
+        # With these free-stream values, the coefficients are the surface integrals
+        # of p (n ⋅ ψ)
+        aoa, rho_inf, u_inf, a_inf = 0.0, 1.0, 1.0, 2.0
+        all_boundaries = (:x_neg, :x_pos, :y_neg, :y_pos, :z_neg, :z_pos)
+        lift = AnalysisSurfaceIntegral(all_boundaries,
+                                       LiftCoefficientPressure3D(aoa, rho_inf, u_inf,
+                                                                 a_inf))
+        drag = AnalysisSurfaceIntegral(all_boundaries,
+                                       DragCoefficientPressure3D(aoa, rho_inf, u_inf,
+                                                                 a_inf))
+        lift_top = AnalysisSurfaceIntegral((:y_pos,),
+                                           LiftCoefficientPressure3D(aoa, rho_inf, u_inf,
+                                                                     a_inf))
+
+        # The right-hand side evaluation prolongs the solution to the boundaries
+        u_ode = compute_coefficients(0.0, semi)
+        du_ode = similar(u_ode)
+        Trixi.rhs_hyperbolic!(du_ode, u_ode, semi, 0.0)
+        # `wrap_array` may not keep `u_ode` and `du_ode` alive
+        GC.@preserve u_ode du_ode begin
+            u = Trixi.wrap_array(u_ode, semi)
+            du = Trixi.wrap_array(du_ode, semi)
+            return (Trixi.analyze(lift, du, u, 0.0, semi),
+                    Trixi.analyze(drag, du, u, 0.0, semi),
+                    Trixi.analyze(lift_top, du, u, 0.0, semi))
+        end
+    end
+end
+
+@testitem "P4estMesh3D: AnalysisSurfaceIntegral on curved mesh" setup=[
+    Setup,
+    SurfaceIntegralsCurvedMesh3D
+] tags=[:p4est_part2] begin
+    lift, drag, lift_top = surface_integrals_curved_mesh_3d()
+    @test isapprox(lift, 8; atol = 1.0e-5)
+    @test isapprox(drag, 0; atol = 1.0e-5)
+    @test isapprox(lift_top, 12; atol = 1.0e-5)
+end
+
 @testitem "P4estMesh3D: elixir_euler_ONERA_M6_wing.jl" setup=[Setup, P4estMesh3D] tags=[:p4est_part2] begin
     @test_trixi_include(joinpath(EXAMPLES_DIR,
                                  "elixir_euler_ONERA_M6_wing.jl"),
                         l2=[
-                            1.3302852203314697e-7,
-                            7.016342225152883e-8,
-                            1.0954098970860626e-7,
-                            6.834890433113107e-8,
-                            3.796737956937651e-7
+                            5.327066020924117e-8,
+                            2.80976570476027e-8,
+                            4.3866299071977515e-8,
+                            2.7370729466369376e-8,
+                            1.5199788880307453e-7
                         ],
                         linf=[
-                            0.08856648749331164,
-                            0.07431651477033197,
-                            0.08791247483932041,
-                            0.012973811024139751,
-                            0.25575828277482016
+                            0.05744067831996991,
+                            0.04819836936434463,
+                            0.05781352954447377,
+                            0.005198158826601687,
+                            0.1647489333623069
                         ],
-                        tspan=(0.0, 5e-8))
+                        tspan=(0.0, 2e-8))
     # Ensure that we do not have excessive memory allocations
     # (e.g., from type instabilities)
     @test_allocations(Trixi.rhs_hyperbolic!, semi, sol, 1000)

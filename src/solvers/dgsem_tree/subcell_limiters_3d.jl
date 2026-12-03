@@ -151,7 +151,6 @@ end
     _, _, dg, cache = mesh_equations_solver_cache(semi)
 
     (; neighbor_ids, orientations, large_sides) = cache.mortars
-    mortar_weights = get_mortar_weights(dg.mortar)
 
     # - For LobattoLegendreMortarIDP: include only values of nodes with nonnegative local weights
     # - For LobattoLegendreMortarL2: include all neighboring values (TODO?)
@@ -213,7 +212,7 @@ end
                     small_element = neighbor_ids[small_element_index, mortar]
                     # from large to small element
                     if l2_mortars ||
-                       mortar_weights[i, j, k, l, small_element_index] > 0
+                       dg.mortar.mortar_weights[i, j, k, l, small_element_index] > 0
                         var_min[indices_small_inner..., small_element] = min(var_min[indices_small_inner...,
                                                                                      small_element],
                                                                              var_large)
@@ -223,7 +222,7 @@ end
                     end
                     # from small to large element
                     if l2_mortars ||
-                       mortar_weights[k, l, i, j, small_element_index] > 0
+                       dg.mortar.mortar_weights[k, l, i, j, small_element_index] > 0
                         var_min[indices_large_inner..., large_element] = min(var_min[indices_large_inner...,
                                                                                      large_element],
                                                                              var_small[small_element_index])
@@ -445,7 +444,6 @@ end
     _, equations, dg, cache = mesh_equations_solver_cache(semi)
 
     (; neighbor_ids, orientations, large_sides) = cache.mortars
-    mortar_weights = get_mortar_weights(dg.mortar)
 
     l2_mortars = dg.mortar isa LobattoLegendreMortarL2
     for mortar in eachmortar(dg, cache)
@@ -510,14 +508,14 @@ end
                     small_element = neighbor_ids[small_element_index, mortar]
                     # values of large element to small elements
                     if l2_mortars ||
-                       mortar_weights[i, j, k, l, small_element_index] > 0
+                       dg.mortar.mortar_weights[i, j, k, l, small_element_index] > 0
                         var_minmax[indices_small_inner..., small_element] = min_or_max(var_minmax[indices_small_inner...,
                                                                                                   small_element],
                                                                                        var_large)
                     end
                     # values of small elements to large element
                     if l2_mortars ||
-                       mortar_weights[k, l, i, j, small_element_index] > 0
+                       dg.mortar.mortar_weights[k, l, i, j, small_element_index] > 0
                         var_minmax[indices_large_inner..., large_element] = min_or_max(var_minmax[indices_large_inner...,
                                                                                                   large_element],
                                                                                        var_small[small_element_index])
@@ -690,14 +688,14 @@ end
             Pp = inverse_jacobian * Pp
             Pm = inverse_jacobian * Pm
 
-            # Compute blending coefficient avoiding division by zero
-            # (as in paper of [Guermond, Nazarov, Popov, Thomas] (4.8))
-            eps_ = eps(typeof(Qp)) * 100 * abs(var_max[i, j, k, element])
-            Qp = abs(Qp) / (abs(Pp) + eps_)
-            Qm = abs(Qm) / (abs(Pm) + eps_)
+            # Compute blending coefficient
+            # If `|P| <= |Q|`, no limiting is needed and therefore `Q = 1`.
+            # Note: `Pp` and `Qp` are nonnegative.
+            Qp = Pp > Qp ? Qp / Pp : one(Qp)
+            Qm = abs(Pm) > abs(Qm) ? abs(Qm) / abs(Pm) : one(Qm)
 
             # Calculate alpha at nodes
-            alpha[i, j, k, element] = max(alpha[i, j, k, element], 1 - min(1, Qp, Qm))
+            alpha[i, j, k, element] = max(alpha[i, j, k, element], 1 - min(Qp, Qm))
         end
     end
 
@@ -834,9 +832,9 @@ end
                                                     mesh, i, j, k, element)
             Pm = inverse_jacobian * Pm
 
-            # Compute blending coefficient avoiding division by zero
-            # (as in paper of [Guermond, Nazarov, Popov, Thomas] (4.8))
-            Qm = abs(Qm) / (abs(Pm) + eps(typeof(Qm)) * 100)
+            # Compute blending coefficient
+            # If `|P| <= |Q|`, no limiting is needed and therefore `Q = 1`.
+            Qm = abs(Pm) > abs(Qm) ? abs(Qm) / abs(Pm) : one(Qm)
 
             # Calculate alpha
             alpha[i, j, k, element] = max(alpha[i, j, k, element], 1 - Qm)
@@ -1250,6 +1248,8 @@ end
         end
 
         for j in eachnode(dg), i in eachnode(dg)
+            isone(limiting_factor[mortar]) && break # Skip if alpha is already 1 (no limiting needed)
+
             if orientation == 1
                 # L2 mortars in x-direction
                 indices_small = (node_small, i, j)
@@ -1553,6 +1553,8 @@ end
 
         # Compute limiting factor
         for j in eachnode(dg), i in eachnode(dg)
+            isone(limiting_factor[mortar]) && break # Skip if alpha is already 1 (no limiting needed)
+
             if orientation == 1
                 # L2 mortars in x-direction
                 indices_small = (node_small, i, j)

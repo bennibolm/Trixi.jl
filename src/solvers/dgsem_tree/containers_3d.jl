@@ -1209,6 +1209,15 @@ function Base.resize!(fluxes::ContainerAntidiffusiveFlux3D, capacity)
                                                 n_nodes, n_nodes, n_nodes + 1,
                                                 capacity))
 
+    # The antidiffusive fluxes at the element interfaces are not computed but
+    # assumed to be zero, see `calcflux_antidiffusive!`
+    reset_antidiffusive_fluxes!(fluxes.antidiffusive_flux1_L,
+                                fluxes.antidiffusive_flux1_R,
+                                fluxes.antidiffusive_flux2_L,
+                                fluxes.antidiffusive_flux2_R,
+                                fluxes.antidiffusive_flux3_L,
+                                fluxes.antidiffusive_flux3_R)
+
     resize!(_surface_flux_values_high_order,
             n_variables * n_nodes * n_nodes * 2 * 3 * capacity)
     fluxes.surface_flux_values_high_order = unsafe_wrap(Array,
@@ -1217,15 +1226,6 @@ function Base.resize!(fluxes::ContainerAntidiffusiveFlux3D, capacity)
                                                          2 * 3, capacity))
 
     return nothing
-end
-
-function reset_antidiffusive_fluxes!(fluxes::ContainerAntidiffusiveFlux3D)
-    return reset_antidiffusive_fluxes!(fluxes.antidiffusive_flux1_L,
-                                       fluxes.antidiffusive_flux1_R,
-                                       fluxes.antidiffusive_flux2_L,
-                                       fluxes.antidiffusive_flux2_R,
-                                       fluxes.antidiffusive_flux3_L,
-                                       fluxes.antidiffusive_flux3_R)
 end
 
 function reset_antidiffusive_fluxes!(antidiffusive_flux1_L, antidiffusive_flux1_R,

@@ -6,11 +6,11 @@
 #! format: noindent
 
 # The methods below are specialized on the mortar type
-# and called from the basic `create_cache` method at the top.
-function create_cache(mesh::Union{P4estMesh{2}, P4estMeshView{2}, T8codeMesh{2}},
-                      equations,
-                      mortar_l2::Union{LobattoLegendreMortarL2,
-                                       LobattoLegendreMortarIDP}, uEltype)
+# and called from `create_cache_hyperbolic`.
+function create_cache_mortar(mesh::Union{P4estMesh{2}, P4estMeshView{2}, T8codeMesh{2}},
+                             equations,
+                             mortar_l2::Union{LobattoLegendreMortarL2,
+                                              LobattoLegendreMortarIDP}, uEltype)
     MA2d = MArray{Tuple{nvariables(equations), nnodes(mortar_l2)},
                   uEltype, 2,
                   nvariables(equations) * nnodes(mortar_l2)}
@@ -27,9 +27,9 @@ function create_cache(mesh::Union{P4estMesh{2}, P4estMeshView{2}, T8codeMesh{2}}
     return cache
 end
 
-#     index_to_start_step_2d(index::Symbol, index_range)
+#     index_to_start_step_2d(index::NodeIndex.T, index_range)
 #
-# Given a symbolic `index` and an `indexrange` (usually `eachnode(dg)`),
+# Given an `index::NodeIndex.T` and an `index_range` (usually `eachnode(dg)`),
 # return `index_start, index_step`, i.e., a tuple containing
 # - `index_start`, an index value to begin a loop
 # - `index_step`,  an index step to update during a loop
@@ -38,8 +38,8 @@ end
 # !!! warning
 #     This assumes that loops using the return values are written as
 #
-#     i_volume_start, i_volume_step = index_to_start_step_2d(symbolic_index_i, index_range)
-#     j_volume_start, j_volume_step = index_to_start_step_2d(symbolic_index_j, index_range)
+#     i_volume_start, i_volume_step = index_to_start_step_2d(node_index_i, index_range)
+#     j_volume_start, j_volume_step = index_to_start_step_2d(node_index_j, index_range)
 #
 #     i_volume, j_volume = i_volume_start, j_volume_start
 #     for i_surface in index_range
@@ -48,17 +48,17 @@ end
 #       i_volume += i_volume_step
 #       j_volume += j_volume_step
 #     end
-@inline function index_to_start_step_2d(index::Symbol, index_range)
+@inline function index_to_start_step_2d(index::NodeIndex.T, index_range)
     index_begin = first(index_range)
     index_end = last(index_range)
 
-    if index === :begin
+    if index === NodeIndex.Begin
         return index_begin, 0
-    elseif index === :end
+    elseif index === NodeIndex.End
         return index_end, 0
-    elseif index === :i_forward
+    elseif index === NodeIndex.IForward
         return index_begin, 1
-    else # if index === :i_backward
+    else # if index === NodeIndex.IBackward
         return index_end, -1
     end
 end
@@ -66,7 +66,7 @@ end
 # Infer interpolation side, i.e., left (1) or right (2) for an element.
 # Required for boundary interpolation with Gauss-Legendre nodes.
 @inline function interpolation_side(index)
-    return (index === :begin) ? 1 : 2
+    return (index === NodeIndex.Begin) ? 1 : 2
 end
 
 function prolong2interfaces!(backend::Nothing, cache, u,
@@ -117,7 +117,8 @@ Base.@propagate_inbounds function prolong2interfaces_per_interface!(interfaces_u
     for i in index_range
         for v in eachvariable(equations)
             interfaces_u[1, v, i, interface] = u[v,
-                                                 i_primary, j_primary,
+                                                 i_primary,
+                                                 j_primary,
                                                  primary_element]
         end
         i_primary += i_primary_step
@@ -139,7 +140,8 @@ Base.@propagate_inbounds function prolong2interfaces_per_interface!(interfaces_u
     for i in index_range
         for v in eachvariable(equations)
             interfaces_u[2, v, i, interface] = u[v,
-                                                 i_secondary, j_secondary,
+                                                 i_secondary,
+                                                 j_secondary,
                                                  secondary_element]
         end
         i_secondary += i_secondary_step
@@ -359,7 +361,7 @@ Base.@propagate_inbounds function calc_interface_flux_per_interface!(surface_flu
     # Initiate the secondary index to be used in the surface for loop.
     # This index on the primary side will always run forward but
     # the secondary index might need to run backwards for flipped sides.
-    if :i_backward in secondary_indices
+    if NodeIndex.IBackward in secondary_indices
         node_secondary = index_end
         node_secondary_step = -1
     else
@@ -453,7 +455,7 @@ Base.@propagate_inbounds function calc_interface_flux_per_interface!(surface_flu
     # Initiate the secondary index to be used in the surface for loop.
     # This index on the primary side will always run forward but
     # the secondary index might need to run backwards for flipped sides.
-    if :i_backward in secondary_indices
+    if NodeIndex.IBackward in secondary_indices
         node_secondary = index_end
         node_secondary_step = -1
     else
@@ -1112,6 +1114,26 @@ Base.@propagate_inbounds function calc_mortar_flux!(fstar_primary, fstar_seconda
                                                     mortar_index, position_index,
                                                     normal_direction,
                                                     node_index)
+    calc_mortar_flux!(fstar_primary, fstar_secondary, mesh,
+                      have_nonconservative_terms,
+                      combine_conservative_and_nonconservative_fluxes(surface_integral.surface_flux,
+                                                                      equations),
+                      equations, surface_integral, dg, cache,
+                      mortar_index, position_index, normal_direction,
+                      node_index)
+    return nothing
+end
+
+Base.@propagate_inbounds function calc_mortar_flux!(fstar_primary, fstar_secondary,
+                                                    mesh::Union{P4estMesh{2},
+                                                                T8codeMesh{2}},
+                                                    have_nonconservative_terms::True,
+                                                    combine_conservative_and_nonconservative_fluxes::False,
+                                                    equations,
+                                                    surface_integral, dg::DG, cache,
+                                                    mortar_index, position_index,
+                                                    normal_direction,
+                                                    node_index)
     @unpack u = cache.mortars
     surface_flux, nonconservative_flux = surface_integral.surface_flux
 
@@ -1130,6 +1152,37 @@ Base.@propagate_inbounds function calc_mortar_flux!(fstar_primary, fstar_seconda
 
     flux_plus_noncons_primary = flux + 0.5f0 * noncons_primary
     flux_plus_noncons_secondary = flux + 0.5f0 * noncons_secondary
+
+    # Copy to buffer
+    set_node_vars!(fstar_primary[position_index], flux_plus_noncons_primary,
+                   equations, dg, node_index)
+    set_node_vars!(fstar_secondary[position_index], flux_plus_noncons_secondary,
+                   equations, dg, node_index)
+
+    return nothing
+end
+
+Base.@propagate_inbounds function calc_mortar_flux!(fstar_primary, fstar_secondary,
+                                                    mesh::Union{P4estMesh{2},
+                                                                T8codeMesh{2}},
+                                                    have_nonconservative_terms::True,
+                                                    combine_conservative_and_nonconservative_fluxes::True,
+                                                    equations,
+                                                    surface_integral, dg::DG, cache,
+                                                    mortar_index, position_index,
+                                                    normal_direction,
+                                                    node_index)
+    @unpack u = cache.mortars
+    @unpack surface_flux = surface_integral
+
+    u_ll, u_rr = get_surface_node_vars(u, equations, dg,
+                                       position_index, node_index, mortar_index)
+
+    # The combined flux returns the conservative flux plus 0.5 times the
+    # nonconservative flux for the small (primary) and large (secondary) side
+    flux_plus_noncons_primary, flux_plus_noncons_secondary = surface_flux(u_ll, u_rr,
+                                                                          normal_direction,
+                                                                          equations)
 
     # Copy to buffer
     set_node_vars!(fstar_primary[position_index], flux_plus_noncons_primary,
@@ -1188,7 +1241,7 @@ Base.@propagate_inbounds function mortar_fluxes_to_elements!(surface_flux_values
     large_indices = node_indices[2, mortar]
     large_direction = indices2direction(large_indices)
 
-    if :i_backward in large_indices
+    if NodeIndex.IBackward in large_indices
         for i in eachnode(dg)
             for v in eachvariable(equations)
                 surface_flux_values[v, end + 1 - i,
@@ -1296,31 +1349,29 @@ function calc_surface_integral!(backend::Nothing, du, u,
                     surface_flux_minus_x = surface_flux_values[v, l, 1, element]
                     surface_flux_plus_x = surface_flux_values[v, l, 2, element]
                     for ii in eachnode(dg)
+                        factor_minus = boundary_interpolation_inverse_weights[ii, 1]
+                        factor_plus = boundary_interpolation_inverse_weights[ii, 2]
+
                         # surface at -x
                         du[v, ii, l, element] = (du[v, ii, l, element] +
-                                                 surface_flux_minus_x *
-                                                 boundary_interpolation_inverse_weights[ii,
-                                                                                        1])
+                                                 surface_flux_minus_x * factor_minus)
                         # surface at +x
                         du[v, ii, l, element] = (du[v, ii, l, element] +
-                                                 surface_flux_plus_x *
-                                                 boundary_interpolation_inverse_weights[ii,
-                                                                                        2])
+                                                 surface_flux_plus_x * factor_plus)
                     end
 
                     surface_flux_minus_y = surface_flux_values[v, l, 3, element]
                     surface_flux_plus_y = surface_flux_values[v, l, 4, element]
                     for jj in eachnode(dg)
+                        factor_minus = boundary_interpolation_inverse_weights[jj, 1]
+                        factor_plus = boundary_interpolation_inverse_weights[jj, 2]
+
                         # surface at -y
                         du[v, l, jj, element] = (du[v, l, jj, element] +
-                                                 surface_flux_minus_y *
-                                                 boundary_interpolation_inverse_weights[jj,
-                                                                                        1])
+                                                 surface_flux_minus_y * factor_minus)
                         # surface at +y
                         du[v, l, jj, element] = (du[v, l, jj, element] +
-                                                 surface_flux_plus_y *
-                                                 boundary_interpolation_inverse_weights[jj,
-                                                                                        2])
+                                                 surface_flux_plus_y * factor_plus)
                     end
                 end
             end

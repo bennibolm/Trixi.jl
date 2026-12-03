@@ -51,8 +51,12 @@ function create_cache_subcell_limiting(mesh::Union{TreeMesh{3}, P4estMesh{3}},
                  fhat_nonconservative_temp_threaded, phi_threaded)
     end
 
-    # The limiter cache was created with 0 elements
-    resize_subcell_limiter_cache!(volume_integral.limiter, n_elements)
+    # `n_mortars_per_node` is stored in the limiter cache, which is resized to the
+    # number of elements in `resize_cache_volume_integral!` only after this function
+    # returns. Resize it here already, since the precomputation needs it. Resizing it
+    # again to the same size afterward keeps the precomputed values.
+    # Not very elegant, but for now okay.
+    resize_cache_subcell_limiter!(volume_integral.limiter, n_elements)
     precompute_n_mortars_per_nodes!(volume_integral, dg, cache_containers, mesh)
 
     return (; cache..., antidiffusive_fluxes,
@@ -63,12 +67,17 @@ function create_cache_subcell_limiting(mesh::Union{TreeMesh{3}, P4estMesh{3}},
 end
 
 function calc_mortar_weights(equations::AbstractEquations{3},
-                             basis::LobattoLegendreBasis, RealT)
+                             basis::LobattoLegendreBasis, RealT;
+                             connectivity = :sparse, mortar_l2 = MortarL2(basis))
     n_nodes = nnodes(basis)
     mortar_weights = zeros(RealT, n_nodes, n_nodes, n_nodes, n_nodes, 4) # [node_i (large), node_j (large), node_i (small), node_j (small), small element]
     mortar_weights_sums = zeros(RealT, n_nodes, n_nodes, 2) # [node_i, node_j, small (1) / large (2) element]
 
-    calc_mortar_weights!(equations, mortar_weights, n_nodes, RealT)
+    if connectivity === :dense
+        throw(ArgumentError("Dense connectivity not supported in 3D yet."))
+    else
+        calc_mortar_weights!(equations, mortar_weights, n_nodes, RealT)
+    end
 
     # Sums of mortar weights for normalization
     for j in eachnode(basis), i in eachnode(basis)

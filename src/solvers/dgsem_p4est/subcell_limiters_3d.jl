@@ -8,11 +8,11 @@
 @inline function get_large_surface_index(indices, i, j, k)
     # Return the two face-tangential element indices in element-axis order, matching the
     # layout of `surface_flux_values` (cf. `surface_indices` and `mortar_fluxes_to_elements!`).
-    if indices[1] === :begin || indices[1] === :end
+    if indices[1] === NodeIndex.Begin || indices[1] === NodeIndex.End
         return j, k
-    elseif indices[2] === :begin || indices[2] === :end
+    elseif indices[2] === NodeIndex.Begin || indices[2] === NodeIndex.End
         return i, k
-    else # indices[3] === :begin || indices[3] === :end
+    else # indices[3] === NodeIndex.Begin || indices[3] === NodeIndex.End
         return i, j
     end
 end
@@ -58,9 +58,15 @@ function calc_bounds_twosided_interface!(var_min, var_max, variable, u,
 
         for j in eachnode(dg)
             for i in eachnode(dg)
-                var_primary = u[variable, i_primary, j_primary, k_primary,
+                var_primary = u[variable,
+                                i_primary,
+                                j_primary,
+                                k_primary,
                                 primary_element]
-                var_secondary = u[variable, i_secondary, j_secondary, k_secondary,
+                var_secondary = u[variable,
+                                  i_secondary,
+                                  j_secondary,
+                                  k_secondary,
                                   secondary_element]
 
                 var_min[i_primary, j_primary, k_primary, primary_element] = min(var_min[i_primary,
@@ -113,13 +119,12 @@ end
     _, _, dg, cache = mesh_equations_solver_cache(semi)
 
     (; neighbor_ids, node_indices) = cache.mortars
-    mortar_weights = get_mortar_weights(dg.mortar)
     index_range = eachnode(dg)
 
     # `mortar_weights` is defined in mortar reference coordinates, so it has to be
     # indexed with the loop counters (i and j). Using the element-local face indices instead
     # would pair mirror-image subcells whenever the large side is traversed backwards,
-    # i.e., for `:i_backward in large_indices`.
+    # i.e., for `NodeIndex.IBackward in large_indices`.
 
     # See comment above TreeMesh version
     l2_mortars = dg.mortar isa LobattoLegendreMortarL2
@@ -175,7 +180,7 @@ end
                                                          mortar]
                             # from large to small element
                             if l2_mortars ||
-                               mortar_weights[i, j, k, l, small_element_index] > 0
+                               dg.mortar.mortar_weights[i, j, k, l, small_element_index] > 0
                                 var_min[i_small_inner, j_small_inner, k_small_inner,
                                 small_element] = min(var_min[i_small_inner,
                                                              j_small_inner,
@@ -191,7 +196,7 @@ end
                             end
                             # from small to large element
                             if l2_mortars ||
-                               mortar_weights[k, l, i, j, small_element_index] > 0
+                               dg.mortar.mortar_weights[k, l, i, j, small_element_index] > 0
                                 var_min[i_large_inner, j_large_inner, k_large_inner,
                                 large_element] = min(var_min[i_large_inner,
                                                              j_large_inner,
@@ -357,9 +362,13 @@ function calc_bounds_onesided_interface!(var_minmax, minmax, variable, u,
 
         for j in eachnode(dg)
             for i in eachnode(dg)
-                var_primary = variable_values[i_primary, j_primary, k_primary,
+                var_primary = variable_values[i_primary,
+                                              j_primary,
+                                              k_primary,
                                               primary_element]
-                var_secondary = variable_values[i_secondary, j_secondary, k_secondary,
+                var_secondary = variable_values[i_secondary,
+                                                j_secondary,
+                                                k_secondary,
                                                 secondary_element]
 
                 var_minmax[i_primary, j_primary, k_primary, primary_element] = minmax(var_minmax[i_primary,
@@ -401,13 +410,12 @@ end
     _, equations, dg, cache = mesh_equations_solver_cache(semi)
 
     (; neighbor_ids, node_indices) = cache.mortars
-    mortar_weights = get_mortar_weights(dg.mortar)
     index_range = eachnode(dg)
 
     # `mortar_weights` is defined in mortar reference coordinates, so it has to be
     # indexed with the loop counters (i and j). Using the element-local face indices instead
     # would pair mirror-image subcells whenever the large side is traversed backwards,
-    # i.e., for `:i_backward in large_indices`.
+    # i.e., for `NodeIndex.IBackward in large_indices`.
 
     # See comment above TreeMesh version
     l2_mortars = dg.mortar isa LobattoLegendreMortarL2
@@ -468,7 +476,7 @@ end
                             small_element = neighbor_ids[small_element_index, mortar]
                             # values of large element to small elements
                             if l2_mortars ||
-                               mortar_weights[i, j, k, l, small_element_index] > 0
+                               dg.mortar.mortar_weights[i, j, k, l, small_element_index] > 0
                                 var_minmax[i_small_inner, j_small_inner, k_small_inner,
                                 small_element] = minmax(var_minmax[i_small_inner,
                                                                    j_small_inner,
@@ -478,7 +486,7 @@ end
                             end
                             # values of small elements to large element
                             if l2_mortars ||
-                               mortar_weights[k, l, i, j, small_element_index] > 0
+                               dg.mortar.mortar_weights[k, l, i, j, small_element_index] > 0
                                 var_minmax[i_large_inner, j_large_inner, k_large_inner,
                                 large_element] = minmax(var_minmax[i_large_inner,
                                                                    j_large_inner,

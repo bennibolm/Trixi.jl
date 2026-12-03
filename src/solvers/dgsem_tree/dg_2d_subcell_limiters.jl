@@ -51,8 +51,12 @@ function create_cache_subcell_limiting(mesh::Union{TreeMesh{2}, StructuredMesh{2
                  fhat_nonconservative_temp_threaded, phi_threaded)
     end
 
-    # The limiter cache was created with 0 elements
-    resize_subcell_limiter_cache!(volume_integral.limiter, n_elements)
+    # `n_mortars_per_node` is stored in the limiter cache, which is resized to the
+    # number of elements in `resize_cache_volume_integral!` only after this function
+    # returns. Resize it here already, since the precomputation needs it. Resizing it
+    # again to the same size afterward keeps the precomputed values.
+    # Not very elegant, but for now okay.
+    resize_cache_subcell_limiter!(volume_integral.limiter, n_elements)
     precompute_n_mortars_per_nodes!(volume_integral, dg, cache_containers, mesh)
 
     return (; cache..., antidiffusive_fluxes,
@@ -62,12 +66,17 @@ function create_cache_subcell_limiting(mesh::Union{TreeMesh{2}, StructuredMesh{2
 end
 
 function calc_mortar_weights(equations::AbstractEquations{2},
-                             basis::LobattoLegendreBasis, RealT)
+                             basis::LobattoLegendreBasis, RealT;
+                             connectivity = :sparse, mortar_l2 = MortarL2(basis))
     n_nodes = nnodes(basis)
     mortar_weights = zeros(RealT, n_nodes, n_nodes, 2) # [node_i (large element), node_i (small element), small element]
     mortar_weights_sums = zeros(RealT, n_nodes, 2)     # [node, small (1) or large (2) element]
 
-    calc_mortar_weights!(equations, mortar_weights, n_nodes, RealT)
+    if connectivity === :dense
+        calc_mortar_weights_dense!(equations, mortar_weights, n_nodes, mortar_l2, RealT)
+    else
+        calc_mortar_weights!(equations, mortar_weights, n_nodes, RealT)
+    end
 
     # Sums of mortar weights for normalization
     for i in eachnode(basis)
@@ -128,6 +137,26 @@ function calc_mortar_weights!(equations::AbstractEquations{2},
     return mortar_weights
 end
 
+# All-to-all mortar weights `w_ij = int_{S,N} psi_i phi_j dxi` with the Lagrange basis functions
+# `psi_i` of the large element and `phi_j` of the small element, evaluated with the LGL quadrature
+# of the small element. Since `phi_j` is one at node `j` and zero at all other nodes of the small
+# element, this reduces to `w_ij = 0.5 * w_j * psi_i(x_j)`, where `w_j` is the LGL weight and the
+# factor `0.5` is the size of the small element in reference coordinates of the large element.
+# `psi_i(x_j)` are the entries of the interpolation matrices of the L2 mortars.
+# The weights have the same sums as the sparse weights, but some of them are negative.
+function calc_mortar_weights_dense!(::AbstractEquations{2},
+                                    mortar_weights, n_nodes, mortar_l2, RealT)
+    _, weights = gauss_lobatto_nodes_weights(n_nodes, RealT)
+    (; forward_lower, forward_upper) = mortar_l2
+
+    for j in 1:n_nodes, i in 1:n_nodes
+        mortar_weights[i, j, 1] = 0.5f0 * weights[j] * forward_lower[j, i]
+        mortar_weights[i, j, 2] = 0.5f0 * weights[j] * forward_upper[j, i]
+    end
+
+    return mortar_weights
+end
+
 # Subcell limiting currently only implemented for certain mesh types
 @inline function calc_volume_integral!(backend::Nothing, du, u,
                                        mesh::Union{TreeMesh{2}, StructuredMesh{2},
@@ -138,12 +167,15 @@ end
                                        dg::DGSEM, cache, t, boundary_conditions)
     @unpack limiter = volume_integral
 
-    # Compute lambdas and bar states
-    calc_lambdas_bar_states!(u, t, mesh, have_nonconservative_terms, equations, limiter,
-                             dg, cache, boundary_conditions)
-    # Compute local bounds
-    calc_variable_bounds!(u, mesh, have_nonconservative_terms, equations, limiter,
-                          dg, cache, limiter.small_stencil)
+    # Compute lambdas, bar states, and bounds only when needed for local bounds
+    if limiter.local_twosided || limiter.local_onesided
+        # Compute lambdas and bar states
+        calc_lambdas_bar_states!(u, t, mesh, have_nonconservative_terms, equations,
+                                 limiter, dg, cache, boundary_conditions)
+        # Compute local bounds
+        calc_variable_bounds!(u, mesh, have_nonconservative_terms, equations, limiter,
+                              dg, cache, limiter.small_stencil)
+    end
 
     @threaded for element in eachelement(dg, cache)
         volume_integral_kernel!(du, u, element, typeof(mesh),
@@ -293,8 +325,9 @@ end
 # The calculation of the non-conservative staggered "fluxes" requires non-conservative
 # terms that can be written as a product of local and a symmetric contributions. See, e.g.,
 #
-# - Rueda-Ramírez, Gassner (2023). A Flux-Differencing Formula for Split-Form Summation By Parts
-#   Discretizations of Non-Conservative Systems. https://arxiv.org/pdf/2211.14009.pdf.
+# - Rueda-Ramírez, Gassner (2024). A Flux-Differencing Formula for Split-Form Summation By Parts
+#   Discretizations of Non-Conservative Systems. https://arxiv.org/abs/2211.14009
+#   (DOI: https://doi.org/10.1016/j.jcp.2023.112607).
 #
 @inline function calcflux_fhat!(fhat1_L, fhat1_R, fhat2_L, fhat2_R, u,
                                 ::Type{<:TreeMesh{2}}, have_nonconservative_terms::True,
@@ -929,10 +962,15 @@ function calc_mortar_flux_low_order!(surface_flux_values,
                 end
                 u_large_local = get_node_vars(u_large, equations, dg, k, mortar)
 
-                if small_side == 2 # -> small elements on right side
+                # The dense weights (`connectivity = :dense`) can be negative. Then, the states
+                # are swapped, which corresponds to the flipped normal direction. For a flux with
+                # symmetric central part and dissipation, this gives
+                # `factor * f_central - |factor| * dissipation`, i.e., the dissipation is always
+                # scaled with the absolute value of the weight.
+                if (small_side == 2) == (factor > 0) # small elements on right side and `factor > 0` or vice versa
                     flux = surface_flux(u_large_local, u_lower_local, orientation,
                                         equations)
-                else # small_side == 1 -> small elements on left side
+                else
                     flux = surface_flux(u_lower_local, u_large_local, orientation,
                                         equations)
                 end
@@ -962,10 +1000,11 @@ function calc_mortar_flux_low_order!(surface_flux_values,
                 end
                 u_large_local = get_node_vars(u_large, equations, dg, k, mortar)
 
-                if small_side == 2 # -> small elements on right side
+                # Swap the states for negative weights; see lower element
+                if (small_side == 2) == (factor > 0) # small elements on right side and `factor > 0` or vice versa
                     flux = surface_flux(u_large_local, u_upper_local, orientation,
                                         equations)
-                else # small_side == 1 -> small elements on left side
+                else
                     flux = surface_flux(u_upper_local, u_large_local, orientation,
                                         equations)
                 end
@@ -1250,11 +1289,14 @@ end
                                                      equations)
                     end
 
+                    # The dissipation of the low-order mortar flux is scaled with the absolute
+                    # value of the weight, which can be negative for `connectivity = :dense`.
+                    abs_weight = abs(weight)
                     add_mortar_lambdas!(lambda1, lambda2, orientation,
                                         lambda_indices_large, large_element,
                                         lambda_indices_small, small_element,
-                                        weight * lambda / mortar_weights_sums[j, 2],
-                                        weight * lambda / mortar_weights_sums[k, 1])
+                                        abs_weight * lambda / mortar_weights_sums[j, 2],
+                                        abs_weight * lambda / mortar_weights_sums[k, 1])
 
                     calc_bar_states || continue
 
@@ -1265,14 +1307,17 @@ end
                         flux_diff = flux_large - flux_small
                     end
                     central_part = u_small + u_large
-                    bar_state = 0.5 * (central_part - flux_diff / lambda)
+                    # A negative weight corresponds to the flipped normal direction, which
+                    # changes the sign of the flux difference.
+                    bar_state = 0.5 * (central_part - sign(weight) * flux_diff / lambda)
                     # The low-order mortar update is a convex combination with the
                     # lambda-weighted mean of the bar states of all overlapping node pairs.
-                    # Therefore, accumulate with `weight * lambda` and normalize afterwards.
+                    # Therefore, accumulate with `|weight| * lambda` and normalize afterwards.
                     add_mortar_bar_states!(bar_states1, bar_states2, orientation,
                                            equations, lambda_indices_large,
                                            large_element, lambda_indices_small,
-                                           small_element, bar_state, weight * lambda,
+                                           small_element, bar_state,
+                                           abs_weight * lambda,
                                            mortar_weights_sums[j, 2],
                                            mortar_weights_sums[k, 1])
                 end
@@ -1525,7 +1570,84 @@ end
         end
     end
 
+    if limiter.merge_interface_bounds
+        merge_interface_bounds!(limiter, mesh, dg, cache)
+    end
+
     return nothing
+end
+
+# Merge the local bounds of collocated nodes at element interfaces.
+# On LGL nodes, the boundary nodes of two neighboring elements share the same physical location.
+# The bar state at the interface between them is computed from (nearly) identical states (for
+# smooth solutions) and therefore does not add information to the bounds. In particular, the
+# bounds of the boundary nodes lack the information of the neighboring element, which a
+# high-order update legitimately uses. Taking the union of the bounds of collocated nodes adds
+# the bar states of the subcell faces of the neighboring element adjacent to the interface.
+# This only widens the bounds, so the low-order solution still fulfills them.
+# Note: Bounds at mortars are not merged.
+@inline function merge_interface_bounds!(limiter, mesh::TreeMesh{2}, dg, cache)
+    (; variable_bounds) = limiter.cache.subcell_limiter_coefficients
+
+    if limiter.local_twosided
+        for v in limiter.local_twosided_variables_cons
+            v_string = string(v)
+            merge_interface_bounds!(variable_bounds[Symbol(v_string, "_min")], min,
+                                    mesh, dg, cache)
+            merge_interface_bounds!(variable_bounds[Symbol(v_string, "_max")], max,
+                                    mesh, dg, cache)
+        end
+    end
+    if limiter.local_onesided
+        for (variable, min_or_max) in limiter.local_onesided_variables_nonlinear
+            var_minmax = variable_bounds[Symbol(string(variable), "_",
+                                                string(min_or_max))]
+            merge_interface_bounds!(var_minmax, min_or_max, mesh, dg, cache)
+        end
+    end
+
+    return nothing
+end
+
+@inline function merge_interface_bounds!(var_minmax, min_or_max, mesh::TreeMesh{2},
+                                         dg, cache)
+    (; neighbor_ids, orientations) = cache.interfaces
+
+    # Process x- and y-oriented interfaces separately. Interfaces with the same orientation
+    # update disjoint nodes of each element. The barrier between these loops is also required
+    # to pass the bounds around element corners: After both passes, all four collocated nodes at
+    # an element corner hold the union of their bounds.
+    for selected_orientation in 1:2
+        @threaded for interface in eachinterface(dg, cache)
+            orientations[interface] == selected_orientation || continue
+
+            # Get neighboring element ids
+            left_element = neighbor_ids[1, interface]
+            right_element = neighbor_ids[2, interface]
+
+            for i in eachnode(dg)
+                # Define node indices for left and right element based on the interface orientation
+                if selected_orientation == 1
+                    index_left = (nnodes(dg), i)
+                    index_right = (1, i)
+                else # if orientation == 2
+                    index_left = (i, nnodes(dg))
+                    index_right = (i, 1)
+                end
+
+                var = min_or_max(var_minmax[index_left..., left_element],
+                                 var_minmax[index_right..., right_element])
+                var_minmax[index_left..., left_element] = var
+                var_minmax[index_right..., right_element] = var
+            end
+        end
+    end
+
+    return nothing
+end
+
+function merge_interface_bounds!(limiter, mesh, dg, cache)
+    error("Merging the local bounds at interfaces is only implemented for `TreeMesh{2}`.")
 end
 
 @inline function calc_variable_bounds!(u, mesh::AbstractMesh{2}, nonconservative_terms,

@@ -7,11 +7,6 @@
 
 abstract type AbstractSubcellLimiter end
 
-function create_cache(typ::Type{LimiterType},
-                      semi) where {LimiterType <: AbstractSubcellLimiter}
-    return create_cache(typ, mesh_equations_solver_cache(semi)...)
-end
-
 @inline as_static_bool(b::Bool) = b ? True() : False()
 @inline as_static_bool(b::True) = b
 @inline as_static_bool(b::False) = b
@@ -25,6 +20,8 @@ end
                       local_onesided_variables_nonlinear = [],
                       indicator = nothing,
                       bar_states = false,
+                      small_stencil = true,
+                      merge_interface_bounds = false,
                       max_iterations_newton = 10,
                       newton_tolerances = (1.0e-12, 1.0e-14))
 
@@ -46,22 +43,29 @@ For local one-sided limiting pass the variable function combined with the reques
 (`min` or `max`) as a tuple. For instance, to impose a lower local bound on the modified specific
 entropy by Guermond et al. use `local_onesided_variables_nonlinear = [(entropy_guermond_etal, min)]`.
 
-The bounds can be calculated using the `bar_states` or the low-order FV solution. The positivity
+The bounds can be calculated using the `bar_states` or the low-order FV solution. With
+`merge_interface_bounds = true` (only for `bar_states = true` and `small_stencil = true` on a 2D
+[`TreeMesh`](@ref)), the bounds of collocated nodes at element interfaces are merged. Otherwise,
+the bounds of these nodes lack the information of the neighboring element. The positivity
 limiter uses `positivity_correction_factor` such that `u^new >= positivity_correction_factor * u^FV`.
 Local and global limiting of nonlinear variables uses a Newton-bisection method with a maximum of
 `max_iterations_newton` iterations and relative and absolute tolerances of `newton_tolerances`.
 
 Optionally, a smoothness `indicator` such as [`IndicatorHennemannGassner`](@ref) can be passed to
-restrict the local limiting to non-smooth regions. In that case, two blending factors are computed
-for every subcell interface: one using positivity limiting only and one using positivity.
-Both are combined element-wise using the indicator value `alpha_ind` in `[0, 1]` as
-`alpha = alpha_positivity + alpha_ind * max(0, alpha_local - alpha_positivity)`.
-Thus, local limiting acts with full strength only where the indicator marks an element as
-non-smooth, while the scheme falls back to pure positivity limiting in smooth regions. At mortars,
-the maximum indicator value of all adjacent elements is used.
-Note that with an `indicator` the local bounds are only enforced fractionally, while the positivity
-bounds are ensured completely. The deviations in [`BoundsCheckCallback`](@ref) are computed with
-respect to the positivity bounds.
+restrict the local limiting to non-smooth regions. In that case, the blending factors of the
+positivity limiting, `alpha_positivity`, and of the local limiting, `alpha_local`, are computed
+separately. They are combined element-wise using the indicator value `alpha_ind` in `[0, 1]` as
+`alpha = alpha_positivity + alpha_ind * max(0, alpha_local - alpha_positivity)`,
+i.e., the local limiting is added on top of the positivity limiting with the fraction `alpha_ind`.
+Equivalently, `alpha` is the convex combination
+`alpha = (1 - alpha_ind) * alpha_positivity + alpha_ind * max(alpha_positivity, alpha_local)`
+of the blending factor for positivity limiting only and the one for positivity *and* local
+limiting. Since `alpha >= alpha_positivity`, the positivity bounds are always enforced. The local
+bounds are enforced completely only in elements with `alpha_ind = 1`, while the scheme falls back
+to pure positivity limiting in smooth regions with `alpha_ind = 0`. At mortars, the maximum
+indicator value of all adjacent elements is used.
+Note that with an `indicator` the local bounds are only enforced fractionally. Therefore,
+[`BoundsCheckCallback`](@ref) computes the deviations only with respect to the positivity bounds.
 
 !!! note
     This limiter and the correction callback [`SubcellLimiterIDPCorrection`](@ref) only work together.
@@ -71,9 +75,11 @@ respect to the positivity bounds.
 
 - Rueda-Ramírez, Pazner, Gassner (2022)
   Subcell Limiting Strategies for Discontinuous Galerkin Spectral Element Methods
+  [arXiv: 2202.00576](https://arxiv.org/abs/2202.00576)
   [DOI: 10.1016/j.compfluid.2022.105627](https://doi.org/10.1016/j.compfluid.2022.105627)
-- Pazner (2020)
+- Pazner (2021)
   Sparse invariant domain preserving discontinuous Galerkin methods with subcell convex limiting
+  [arXiv: 2004.08503](https://arxiv.org/abs/2004.08503)
   [DOI: 10.1016/j.cma.2021.113876](https://doi.org/10.1016/j.cma.2021.113876)
 """
 struct SubcellLimiterIDP{RealT <: Real, LimitingVariablesNonlinear,
@@ -91,6 +97,7 @@ struct SubcellLimiterIDP{RealT <: Real, LimitingVariablesNonlinear,
     indicator::Indicator
     bar_states::BarStates
     small_stencil::SmallStencil             # Use small stencil for computation of bar state bounds
+    merge_interface_bounds::Bool            # Merge bounds of collocated nodes at element interfaces
     cache::Cache
     max_iterations_newton::Int
     newton_tolerances::Tuple{RealT, RealT}  # Relative and absolute tolerances for Newton's method
@@ -106,12 +113,22 @@ function SubcellLimiterIDP(equations::AbstractEquations, basis;
                            indicator = nothing,
                            bar_states = false,
                            small_stencil = true,
+                           merge_interface_bounds = false,
                            max_iterations_newton = 10,
                            newton_tolerances = (1.0e-12, 1.0e-14))
     local_twosided = (length(local_twosided_variables_cons) > 0)
     local_onesided = (length(local_onesided_variables_nonlinear) > 0)
     positivity = (length(positivity_variables_cons) +
                   length(positivity_variables_nonlinear) > 0)
+
+    if merge_interface_bounds
+        if ndims(equations) != 2
+            error("Merging the local bounds at interfaces is only implemented in 2D.")
+        end
+        if !(bar_states == true && small_stencil == true)
+            error("Merging the local bounds at interfaces requires `bar_states = true` and `small_stencil = true`.")
+        end
+    end
 
     # The MPI-parallel `rhs!` implementations do not call the `calc_volume_integral!` method
     # specialized on `VolumeIntegralSubcellLimiting`, so neither the bar states nor the local
@@ -183,8 +200,9 @@ function SubcellLimiterIDP(equations::AbstractEquations, basis;
     cache_variable_values = local_onesided
     # Only cache `alpha_local` if smoothness indicator is enabled.
     cache_alpha_local = !isnothing(indicator)
-    cache = create_cache(SubcellLimiterIDP, equations, basis, bound_keys, bar_states,
-                         cache_variable_values, cache_alpha_local)
+    cache = create_cache_subcell_limiter(SubcellLimiterIDP, equations, basis,
+                                         bound_keys, bar_states,
+                                         cache_variable_values, cache_alpha_local)
 
     return SubcellLimiterIDP{typeof(positivity_correction_factor),
                              typeof(positivity_variables_nonlinear),
@@ -201,6 +219,7 @@ function SubcellLimiterIDP(equations::AbstractEquations, basis;
                                             local_onesided_variables_nonlinear_,
                                             indicator,
                                             bar_states, small_stencil,
+                                            merge_interface_bounds,
                                             cache,
                                             max_iterations_newton, newton_tolerances)
 end
@@ -270,19 +289,25 @@ function Base.show(io::IO, ::MIME"text/plain", limiter::SubcellLimiterIDP)
             if limiter.small_stencil == false
                 push!(setup, "" => "Large stencil for bar state bounds")
             end
+            if limiter.merge_interface_bounds
+                push!(setup, "" => "Merged bounds at element interfaces")
+            end
         end
         summary_box(io, "SubcellLimiterIDP", setup)
     end
 end
 
-function create_cache(limiter::Type{SubcellLimiterIDP},
-                      equations::AbstractEquations{NDIMS},
-                      basis::LobattoLegendreBasis, bound_keys,
-                      ::False,
-                      cache_variable_values,
-                      cache_alpha_local) where {NDIMS}
+# this method is used when the limiter is constructed as for shock-capturing volume integrals
+function create_cache_subcell_limiter(limiter::Type{SubcellLimiterIDP},
+                                      equations::AbstractEquations{NDIMS},
+                                      basis::LobattoLegendreBasis,
+                                      bound_keys,
+                                      ::False,
+                                      cache_variable_values,
+                                      cache_alpha_local) where {NDIMS}
     # The number of elements is not yet known here. So, we initialize the container with 0 elements
-    # and resize it later while creating the cache for the volume integral.
+    # and resize it later via `resize_cache_volume_integral!`
+    # when the cache of the semidiscretization is created.
     subcell_limiter_coefficients = Trixi.ContainerSubcellLimiterIDP{NDIMS, real(basis)}(0,
                                                                                         nnodes(basis),
                                                                                         bound_keys,
@@ -306,14 +331,16 @@ function create_cache(limiter::Type{SubcellLimiterIDP},
             idp_bounds_delta_global, idp_newton_converged)
 end
 
-function create_cache(limiter::Type{SubcellLimiterIDP},
-                      equations::AbstractEquations{2},
-                      basis::LobattoLegendreBasis, bound_keys,
-                      ::True,
-                      cache_variable_values,
-                      cache_alpha_local)
-    cache = create_cache(limiter, equations, basis, bound_keys, False(),
-                         cache_variable_values, cache_alpha_local)
+# adds the bar states storage
+function create_cache_subcell_limiter(limiter::Type{SubcellLimiterIDP},
+                                      equations::AbstractEquations{2},
+                                      basis::LobattoLegendreBasis,
+                                      bound_keys,
+                                      ::True,
+                                      cache_variable_values,
+                                      cache_alpha_local)
+    cache = create_cache_subcell_limiter(limiter, equations, basis, bound_keys, False(),
+                                         cache_variable_values, cache_alpha_local)
     container_bar_states = Trixi.ContainerBarStates2D{real(basis)}(0,
                                                                    nvariables(equations),
                                                                    nnodes(basis))
@@ -321,14 +348,14 @@ function create_cache(limiter::Type{SubcellLimiterIDP},
     return (; container_bar_states, cache...)
 end
 
-function create_cache(limiter::Type{SubcellLimiterIDP},
-                      equations::AbstractEquations{3},
-                      basis::LobattoLegendreBasis, bound_keys,
-                      ::True,
-                      cache_variable_values,
-                      cache_alpha_local)
-    cache = create_cache(limiter, equations, basis, bound_keys, False(),
-                         cache_variable_values, cache_alpha_local)
+function create_cache_subcell_limiter(limiter::Type{SubcellLimiterIDP},
+                                      equations::AbstractEquations{3},
+                                      basis::LobattoLegendreBasis, bound_keys,
+                                      ::True,
+                                      cache_variable_values,
+                                      cache_alpha_local)
+    cache = create_cache_subcell_limiter(limiter, equations, basis, bound_keys, False(),
+                                         cache_variable_values, cache_alpha_local)
     container_bar_states = Trixi.ContainerBarStates3D{real(basis)}(0,
                                                                    nvariables(equations),
                                                                    nnodes(basis))
@@ -336,7 +363,7 @@ function create_cache(limiter::Type{SubcellLimiterIDP},
     return (; container_bar_states, cache...)
 end
 
-function resize_subcell_limiter_cache!(limiter::SubcellLimiterIDP, new_size)
+function resize_cache_subcell_limiter!(limiter::SubcellLimiterIDP, new_size)
     resize!(limiter.cache.subcell_limiter_coefficients, new_size)
 
     if limiter.bar_states == true

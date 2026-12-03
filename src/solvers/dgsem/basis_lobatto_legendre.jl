@@ -233,6 +233,7 @@ struct LobattoLegendreMortarIDP{RealT <: Real, NNODES, NDIMS, LENGTH,
                                 Limiter, Mortar} <: AbstractMortar{RealT}
     limiter::Limiter
     pure_low_order::Bool
+    connectivity::Symbol # `:sparse` or `:dense` node coupling of the low-order mortar flux
     mortar_l2::Mortar
     # LENGTH = `2 * (NDIMS - 1) + 1`
     mortar_weights::Array{RealT, LENGTH}     # [node_i (large), node_j (large), node_i (small), node_j (small), small_element]
@@ -241,7 +242,7 @@ end
 
 """
     MortarIDP(equations, basis::LobattoLegendreBasis, limiter;
-              pure_low_order = false)
+              pure_low_order = false, connectivity = :sparse)
 
 Mortar for nonconforming interfaces which is compatible with subcell IDP limiting. It is used
 together with [`VolumeIntegralSubcellLimiting`](@ref) and has to be passed the same
@@ -261,6 +262,16 @@ Setting `pure_low_order = true` skips the computation of the limiting factor and
 correction, such that the pure low-order finite volume flux (`alpha = 1`) is used at all
 nonconforming interfaces. This is mainly useful for debugging and comparisons.
 
+The node coupling of the low-order flux is set with `connectivity`. With `connectivity = :sparse`
+(default), the weights are the overlaps of the LGL subcells on both sides of the mortar, such
+that only nodes with overlapping subcells are coupled. With `connectivity = :dense`, every node is
+coupled to every node on the other side with the weights `w_ij = int_S phi_i phi_j ds` of the
+Lagrange basis functions, evaluated with LGL quadrature (all-to-all coupling). Since some of these
+weights are negative, the central part of the flux uses the signed weights and the dissipation the
+absolute values. This requires a numerical flux consisting of a symmetric central part and a
+symmetric dissipation, such as [`FluxLaxFriedrichs`](@ref) with `max_abs_speed_naive`. The dense
+coupling is only implemented for the 2D [`TreeMesh`](@ref) and is mainly useful for comparisons.
+
 !!! note
     Like [`SubcellLimiterIDP`](@ref), this mortar only works together with the correction callback
     [`SubcellLimiterIDPCorrection`](@ref). Without the callback, no mortar correction takes place,
@@ -270,9 +281,12 @@ nonconforming interfaces. This is mainly useful for debugging and comparisons.
     This is an experimental feature and may change in future releases.
 """
 function MortarIDP(equations, basis::LobattoLegendreBasis, limiter;
-                   pure_low_order = false)
+                   pure_low_order = false, connectivity = :sparse)
     if !(limiter isa SubcellLimiterIDP)
         throw(ArgumentError("`MortarIDP` requires a `SubcellLimiterIDP`, got a `$(typeof(limiter))`."))
+    end
+    if !(connectivity in (:sparse, :dense))
+        throw(ArgumentError("`connectivity` must be `:sparse` or `:dense`, got `$connectivity`."))
     end
     RealT = real(basis)
     n_dims = ndims(equations)
@@ -280,13 +294,15 @@ function MortarIDP(equations, basis::LobattoLegendreBasis, limiter;
 
     mortar_l2 = MortarL2(basis)
 
-    mortar_weights, mortar_weights_sums = calc_mortar_weights(equations, basis, RealT)
+    mortar_weights, mortar_weights_sums = calc_mortar_weights(equations, basis, RealT;
+                                                              connectivity, mortar_l2)
 
     LobattoLegendreMortarIDP{RealT, nnodes_, n_dims,
                              2 * (n_dims - 1) + 1,
                              typeof(limiter),
                              typeof(mortar_l2)}(limiter,
                                                 pure_low_order,
+                                                connectivity,
                                                 mortar_l2,
                                                 mortar_weights,
                                                 mortar_weights_sums)
@@ -296,7 +312,8 @@ function Base.show(io::IO, mortar::LobattoLegendreMortarIDP)
     @nospecialize mortar # reduce precompilation time
 
     print(io, "LobattoLegendreMortarIDP{", real(mortar), "}(polydeg=", polydeg(mortar),
-          ", limiter=", mortar.limiter, ", pure_low_order=", mortar.pure_low_order, ")")
+          ", limiter=", mortar.limiter, ", pure_low_order=", mortar.pure_low_order,
+          ", connectivity=", mortar.connectivity, ")")
 end
 function Base.show(io::IO, ::MIME"text/plain", mortar::LobattoLegendreMortarIDP)
     @nospecialize mortar # reduce precompilation time
@@ -305,6 +322,7 @@ function Base.show(io::IO, ::MIME"text/plain", mortar::LobattoLegendreMortarIDP)
     if mortar.pure_low_order
         push!(setup, "" => "pure low-order mortars")
     end
+    push!(setup, "connectivity" => string(mortar.connectivity))
     summary_box(io,
                 "LobattoLegendreMortarIDP{$(real(mortar)), polydeg=$(polydeg(mortar))}",
                 setup)
@@ -318,14 +336,6 @@ end
 end
 
 @inline polydeg(mortar::LobattoLegendreMortarIDP) = nnodes(mortar) - 1
-
-# The subcell limiting routines that compute bounds at mortars run for both mortar types.
-# Only `LobattoLegendreMortarIDP` carries the local mortar weights. For
-# `LobattoLegendreMortarL2` all neighboring values are included instead, so no weights are
-# needed and `nothing` is returned. Note that `dg.mortar.mortar_weights` must not be accessed
-# unconditionally, since `LobattoLegendreMortarL2` has no such field.
-@inline get_mortar_weights(mortar::LobattoLegendreMortarIDP) = mortar.mortar_weights
-@inline get_mortar_weights(mortar::AbstractMortar) = nothing
 
 # TODO: We can create EC mortars along the lines of the following implementation.
 # abstract type AbstractMortarEC{RealT} <: AbstractMortar{RealT} end
@@ -593,7 +603,7 @@ w_j = \\frac{1}{ \\prod_{k \\neq j} \\left( x_j - x_k \\right ) }
 For details, see (especially Section 3)
 - Jean-Paul Berrut and Lloyd N. Trefethen (2004).
   Barycentric Lagrange Interpolation.
-  [DOI:10.1137/S0036144502417715](https://doi.org/10.1137/S0036144502417715)
+  [DOI: 10.1137/S0036144502417715](https://doi.org/10.1137/S0036144502417715)
 """
 function barycentric_weights(nodes)
     n_nodes = length(nodes)
@@ -626,7 +636,7 @@ multiply the Lagrange polynomials with the nodal values ``u_j`` and sum them up:
 For details, see e.g. Section 2 of
 - Jean-Paul Berrut and Lloyd N. Trefethen (2004).
   Barycentric Lagrange Interpolation.
-  [DOI:10.1137/S0036144502417715](https://doi.org/10.1137/S0036144502417715)
+  [DOI: 10.1137/S0036144502417715](https://doi.org/10.1137/S0036144502417715)
 """
 function lagrange_interpolating_polynomials(x, nodes, wbary)
     n_nodes = length(nodes)
@@ -663,7 +673,7 @@ This implements algorithm 25 "GaussLobattoNodesAndWeights" from the book
 - David A. Kopriva, (2009).
   Implementing spectral methods for partial differential equations:
   Algorithms for scientists and engineers.
-  [DOI:10.1007/978-90-481-2261-5](https://doi.org/10.1007/978-90-481-2261-5)
+  [DOI: 10.1007/978-90-481-2261-5](https://doi.org/10.1007/978-90-481-2261-5)
 """
 function gauss_lobatto_nodes_weights(n_nodes::Integer, RealT = Float64)
     # From FLUXO (but really from blue book by Kopriva)
@@ -770,7 +780,7 @@ This implements algorithm 22 "LegendrePolynomialAndDerivative" from the book
 - David A. Kopriva, (2009).
   Implementing spectral methods for partial differential equations:
   Algorithms for scientists and engineers.
-  [DOI:10.1007/978-90-481-2261-5](https://doi.org/10.1007/978-90-481-2261-5)
+  [DOI: 10.1007/978-90-481-2261-5](https://doi.org/10.1007/978-90-481-2261-5)
 """
 function legendre_polynomial_and_derivative(N::Int, x::Real)
     RealT = typeof(x)

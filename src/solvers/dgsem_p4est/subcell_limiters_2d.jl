@@ -5,12 +5,13 @@
 @muladd begin
 #! format: noindent
 
+# In the 2d branch `idp-mortars-full`, another function, called `get_mortar_index`, is used. For 2d, it's equivalent to `get_large_surface_index`, but in 3d not.
 @inline function get_large_surface_index(indices, i, j)
     # Return the face-tangential element index, matching the layout of `surface_flux_values`
     # (cf. `surface_indices` and `mortar_fluxes_to_elements!`).
-    if indices[1] === :begin || indices[1] === :end
+    if indices[1] === NodeIndex.Begin || indices[1] === NodeIndex.End
         return j
-    else # indices[2] === :begin || indices[2] === :end
+    else # indices[2] === NodeIndex.Begin || indices[2] === NodeIndex.End
         return i
     end
 end
@@ -84,13 +85,12 @@ end
     _, _, dg, cache = mesh_equations_solver_cache(semi)
 
     (; neighbor_ids, node_indices) = cache.mortars
-    mortar_weights = get_mortar_weights(dg.mortar)
     index_range = eachnode(dg)
 
     # `mortar_weights` is defined in mortar reference coordinates, so it has to be
     # indexed with the loop counters (i and j). Using the element-local face indices instead
     # would pair mirror-image subcells whenever the large side is traversed backwards,
-    # i.e., for `:i_backward in large_indices`.
+    # i.e., for `NodeIndex.IBackward in large_indices`.
 
     # TODO: How to include values at mortar interfaces?
     # See comment above TreeMesh version
@@ -128,7 +128,7 @@ end
             j_large_inner = j_large_start
             for j in eachnode(dg)
                 # values of large element to lower element
-                if l2_mortars || mortar_weights[i, j, 1] > 0
+                if l2_mortars || dg.mortar.mortar_weights[i, j, 1] > 0
                     var_min[i_small_inner, j_small_inner, lower_element] = min(var_min[i_small_inner,
                                                                                        j_small_inner,
                                                                                        lower_element],
@@ -139,7 +139,7 @@ end
                                                                                var_large)
                 end
                 # values of lower element to large element
-                if l2_mortars || mortar_weights[j, i, 1] > 0
+                if l2_mortars || dg.mortar.mortar_weights[j, i, 1] > 0
                     var_min[i_large_inner, j_large_inner, large_element] = min(var_min[i_large_inner,
                                                                                        j_large_inner,
                                                                                        large_element],
@@ -150,7 +150,7 @@ end
                                                                                var_lower)
                 end
                 # values of large element to upper element
-                if l2_mortars || mortar_weights[i, j, 2] > 0
+                if l2_mortars || dg.mortar.mortar_weights[i, j, 2] > 0
                     var_min[i_small_inner, j_small_inner, upper_element] = min(var_min[i_small_inner,
                                                                                        j_small_inner,
                                                                                        upper_element],
@@ -161,7 +161,7 @@ end
                                                                                var_large)
                 end
                 # values of upper element to large element
-                if l2_mortars || mortar_weights[j, i, 2] > 0
+                if l2_mortars || dg.mortar.mortar_weights[j, i, 2] > 0
                     var_min[i_large_inner, j_large_inner, large_element] = min(var_min[i_large_inner,
                                                                                        j_large_inner,
                                                                                        large_element],
@@ -304,13 +304,12 @@ end
     _, equations, dg, cache = mesh_equations_solver_cache(semi)
 
     (; neighbor_ids, node_indices) = cache.mortars
-    mortar_weights = get_mortar_weights(dg.mortar)
     index_range = eachnode(dg)
 
     # `mortar_weights` is defined in mortar reference coordinates, so it has to be
     # indexed with the loop counters (i and j). Using the element-local face indices instead
     # would pair mirror-image subcells whenever the large side is traversed backwards,
-    # i.e., for `:i_backward in large_indices`.
+    # i.e., for `NodeIndex.IBackward in large_indices`.
 
     # TODO: How to include values at mortar interfaces?
     # See comment above TreeMesh version
@@ -351,28 +350,28 @@ end
             j_large_inner = j_large_start
             for j in eachnode(dg)
                 # values of large element to lower element
-                if l2_mortars || mortar_weights[i, j, 1] > 0
+                if l2_mortars || dg.mortar.mortar_weights[i, j, 1] > 0
                     var_minmax[i_small_inner, j_small_inner, lower_element] = minmax(var_minmax[i_small_inner,
                                                                                                 j_small_inner,
                                                                                                 lower_element],
                                                                                      var_large)
                 end
                 # values of lower element to large element
-                if l2_mortars || mortar_weights[j, i, 1] > 0
+                if l2_mortars || dg.mortar.mortar_weights[j, i, 1] > 0
                     var_minmax[i_large_inner, j_large_inner, large_element] = minmax(var_minmax[i_large_inner,
                                                                                                 j_large_inner,
                                                                                                 large_element],
                                                                                      var_lower)
                 end
                 # values of large element to upper element
-                if l2_mortars || mortar_weights[i, j, 2] > 0
+                if l2_mortars || dg.mortar.mortar_weights[i, j, 2] > 0
                     var_minmax[i_small_inner, j_small_inner, upper_element] = minmax(var_minmax[i_small_inner,
                                                                                                 j_small_inner,
                                                                                                 upper_element],
                                                                                      var_large)
                 end
                 # values of upper element to large element
-                if l2_mortars || mortar_weights[j, i, 2] > 0
+                if l2_mortars || dg.mortar.mortar_weights[j, i, 2] > 0
                     var_minmax[i_large_inner, j_large_inner, large_element] = minmax(var_minmax[i_large_inner,
                                                                                                 j_large_inner,
                                                                                                 large_element],
@@ -436,7 +435,8 @@ end
                                                    i_node, j_node, element)
                 var_outer = variable(u_outer, equations)
 
-                var_minmax[i_node, j_node, element] = minmax(var_minmax[i_node, j_node,
+                var_minmax[i_node, j_node, element] = minmax(var_minmax[i_node,
+                                                                        j_node,
                                                                         element],
                                                              var_outer)
 
