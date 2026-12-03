@@ -64,8 +64,8 @@ limiting. Since `alpha >= alpha_positivity`, the positivity bounds are always en
 bounds are enforced completely only in elements with `alpha_ind = 1`, while the scheme falls back
 to pure positivity limiting in smooth regions with `alpha_ind = 0`. At mortars, the maximum
 indicator value of all adjacent elements is used.
-Note that with an `indicator` the local bounds are not enforced exactly anymore. Therefore, the
-computation of the deviations by [`BoundsCheckCallback`](@ref) is skipped.
+Note that with an `indicator` the local bounds are only enforced fractionally. Therefore,
+[`BoundsCheckCallback`](@ref) computes the deviations only with respect to the positivity bounds.
 
 !!! note
     This limiter and the correction callback [`SubcellLimiterIDPCorrection`](@ref) only work together.
@@ -121,10 +121,6 @@ function SubcellLimiterIDP(equations::AbstractEquations, basis;
     positivity = (length(positivity_variables_cons) +
                   length(positivity_variables_nonlinear) > 0)
 
-    if !isnothing(indicator) && ndims(equations) != 2
-        error("The smoothness indicator is only implemented in 2D.")
-    end
-
     if merge_interface_bounds
         if ndims(equations) != 2
             error("Merging the local bounds at interfaces is only implemented in 2D.")
@@ -140,6 +136,11 @@ function SubcellLimiterIDP(equations::AbstractEquations, basis;
     # between ranks. Bail out here instead of silently computing a wrong solution.
     if mpi_isparallel()
         error("Subcell limiting is not supported with MPI.")
+    end
+
+    # Only the small stencil is implemented for the computation of the local bounds in 3D.
+    if ndims(equations) == 3 && !small_stencil
+        error("`small_stencil = false` is not implemented for 3D subcell limiting.")
     end
 
     # When passing `min` or `max` in the elixir, the specific function of Base is used.
@@ -341,6 +342,21 @@ function create_cache_subcell_limiter(limiter::Type{SubcellLimiterIDP},
     cache = create_cache_subcell_limiter(limiter, equations, basis, bound_keys, False(),
                                          cache_variable_values, cache_alpha_local)
     container_bar_states = Trixi.ContainerBarStates2D{real(basis)}(0,
+                                                                   nvariables(equations),
+                                                                   nnodes(basis))
+
+    return (; container_bar_states, cache...)
+end
+
+function create_cache_subcell_limiter(limiter::Type{SubcellLimiterIDP},
+                                      equations::AbstractEquations{3},
+                                      basis::LobattoLegendreBasis, bound_keys,
+                                      ::True,
+                                      cache_variable_values,
+                                      cache_alpha_local)
+    cache = create_cache_subcell_limiter(limiter, equations, basis, bound_keys, False(),
+                                         cache_variable_values, cache_alpha_local)
+    container_bar_states = Trixi.ContainerBarStates3D{real(basis)}(0,
                                                                    nvariables(equations),
                                                                    nnodes(basis))
 
