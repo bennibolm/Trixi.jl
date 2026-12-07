@@ -1364,16 +1364,16 @@ end
 
         # Reference coordinates of the corners in the node order of Abaqus `CPS4` elements
         corners = ((-1, -1), (1, -1), (1, 1), (-1, 1))
-        node_id(ix, iy) = 1 + ix + (n_cells + 1) * iy
+        node_id(i, j) = 1 + i + (n_cells + 1) * j
 
         open(mesh_file, "w") do io
             println(io, "*Heading")
             println(io, " Cartesian square with rotated trees")
             println(io, "*NODE")
-            for iy in 0:n_cells, ix in 0:n_cells
-                x = -1 + 2 * ix / n_cells
-                y = -1 + 2 * iy / n_cells
-                println(io, node_id(ix, iy), ", ", x, ", ", y, ", ", 0.0)
+            for j in 0:n_cells, i in 0:n_cells
+                x = -1 + 2 * i / n_cells
+                y = -1 + 2 * j / n_cells
+                println(io, node_id(i, j), ", ", x, ", ", y, ", ", 0.0)
             end
             println(io, "******* E L E M E N T S *************")
             println(io, "*ELEMENT, type=CPS4, ELSET=Surface1")

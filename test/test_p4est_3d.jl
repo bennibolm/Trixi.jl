@@ -579,7 +579,7 @@ end
         # Reference coordinates of the corners in the node order of Abaqus `C3D8` elements
         corners = ((-1, -1, -1), (1, -1, -1), (1, 1, -1), (-1, 1, -1),
                    (-1, -1, 1), (1, -1, 1), (1, 1, 1), (-1, 1, 1))
-        node_id(ix, iy, iz) = 1 + ix + (n_cells + 1) * (iy + (n_cells + 1) * iz)
+        node_id(i, j, k) = 1 + i + (n_cells + 1) * (j + (n_cells + 1) * k)
 
         # The elixir `elixir_euler_weak_blast_wave_nonconforming_rotated_sc_subcell.jl`
         # refines all trees with an even (zero-based) index. Order the cells like a
@@ -596,11 +596,11 @@ end
             println(io, "*Heading")
             println(io, " Cartesian cube with rotated trees")
             println(io, "*NODE")
-            for iz in 0:n_cells, iy in 0:n_cells, ix in 0:n_cells
-                x = -1 + 2 * ix / n_cells
-                y = -1 + 2 * iy / n_cells
-                z = -1 + 2 * iz / n_cells
-                println(io, node_id(ix, iy, iz), ", ", x, ", ", y, ", ", z)
+            for k in 0:n_cells, j in 0:n_cells, i in 0:n_cells
+                x = -1 + 2 * i / n_cells
+                y = -1 + 2 * j / n_cells
+                z = -1 + 2 * k / n_cells
+                println(io, node_id(i, j, k), ", ", x, ", ", y, ", ", z)
             end
             println(io, "******* E L E M E N T S *************")
             println(io, "*ELEMENT, type=C3D8, ELSET=Volume1")
