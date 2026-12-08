@@ -1398,6 +1398,22 @@ end
         return mesh_file
     end
 
+    # Weak blast wave of the elixir with a linear instead of a constant density. Outside
+    # of the blast, the pressure is constant and the velocity is zero, so the background is
+    # in equilibrium. Now, the density varies along all mortar faces. Thus, using a wrong
+    # node at a flipped mortar changes the local bounds of the density. In contrast to the
+    # elixir, the blast is placed such that its initial discontinuity crosses the two
+    # mortars with flipped large sides at the corner (-1/3, -1/3) of the mesh of
+    # `write_rotated_cartesian_square_inp` (and further non-flipped mortars).
+    function initial_condition_weak_blast_wave_linear_density(x, t,
+                                                              equations::CompressibleEulerEquations2D)
+        inicenter = SVector(-0.2, -0.18)
+        r = sqrt(sum(abs2, x - inicenter))
+        rho = 1.1 + 0.1 * (x[1] + 2 * x[2])
+        p = r > 0.25 ? 1.0 : 2.0
+        return prim2cons(SVector(rho, 0.0, 0.0, p), equations)
+    end
+
     # Map every node of `semi_a` to the node of `semi_b` at the same physical position.
     # The elements and nodes of both semidiscretizations may be ordered differently (e.g.,
     # because of differently rotated trees). Elements are matched by their centers and
@@ -1454,29 +1470,33 @@ end
         return max_difference
     end
 
-    # Compute the first stage of the elixir `elixir` (included into the module `mod`) on
-    # the meshes `mesh_file_a` and `mesh_file_b`, which describe the same physical mesh.
-    # Return the maximum differences of the right-hand side, the low-order state, and the
-    # local bounds, as well as the semidiscretization of `mesh_file_b`.
-    # These depend on the relative orientation of the trees at the mortars, but not yet on
-    # the limiting. The subcell limiting amplifies round-off differences (e.g., from a
-    # different order of floating-point operations) in later stages, so these quantities
-    # are compared instead of the final solutions.
-    function first_stage_differences(mod, elixir, mesh_file_a, mesh_file_b, refine_fn_c;
-                                     bar_states, dt = 1.0e-3)
+    # Compute the first stage and the first time step of the `elixir` on the meshes
+    # `mesh_file_a` and `mesh_file_b`, which describe the same physical mesh. Return
+    # the maximum differences of the right-hand side, the low-order state, and the
+    # local bounds of the first stage, and of the solution after the first time step,
+    # as well as the semidiscretization of `mesh_file_b`. The quantities of the first
+    # stage depend on the relative orientation of the trees at the mortars, but not yet
+    # on the limiting. The time step includes the limiting and the correction at the
+    # mortars. The subcell limiting amplifies round-off differences (e.g., from a
+    # different order of floating-point operations), so the solutions after the time
+    # step agree only up to a larger tolerance.
+    function first_step_differences(mod, elixir, mesh_file_a, mesh_file_b, refine_fn_c;
+                                    bar_states, dt = 1.0e-3)
         semis = map((mesh_file_a, mesh_file_b)) do mesh_file
             # Store `semi` right away, since the next run overwrites the global variables.
             # Including both runs into the same module reuses the compiled code.
             trixi_include(mod, elixir; mesh_file = mesh_file, refine_fn_c = refine_fn_c,
-                          bar_states = bar_states, sol = nothing)
+                          bar_states = bar_states,
+                          initial_condition = initial_condition_weak_blast_wave_linear_density,
+                          max_iterations_newton = 60, sol = nothing)
             return getfield(mod, :semi)
         end
         # The elixir defines new methods (e.g., the initial condition), so continue in the
         # latest world age
-        return Base.invokelatest(_first_stage_differences, semis..., dt)
+        return Base.invokelatest(_first_step_differences, semis..., dt)
     end
 
-    function _first_stage_differences(semi_a, semi_b, dt)
+    function _first_step_differences(semi_a, semi_b, dt)
         mapping, max_distance = match_nodes_by_position(semi_a, semi_b)
         n_variables = Trixi.nvariables(semi_a.equations)
 
@@ -1506,8 +1526,19 @@ end
                                               stage_b.bounds[key], 1)
         end
 
+        # Perform one complete time step with the fixed time step size `dt` (without the
+        # `StepsizeCallback`, whose time step size may differ by round-off)
+        u_step = map((semi_a, semi_b)) do semi
+            ode = semidiscretize(semi, (0.0, dt))
+            alg = Trixi.SimpleSSPRK33(stage_callbacks = (SubcellLimiterIDPCorrection(),))
+            sol = Trixi.solve(ode, alg; dt = dt)
+            return sol.u[end]
+        end
+        max_difference_u_step = max_difference_by_position(mapping, u_step...,
+                                                           n_variables)
+
         return (; max_distance, max_difference_du, max_difference_u_low,
-                max_difference_bounds, semi_b)
+                max_difference_bounds, max_difference_u_step, semi_b)
     end
 end
 
@@ -1524,7 +1555,8 @@ end
 
     @test_trixi_include(joinpath(EXAMPLES_DIR,
                                  "elixir_euler_weak_blast_wave_nonconforming_rotated_sc_subcell.jl"),
-                        mesh_file=mesh_file_cartesian)
+                        mesh_file=mesh_file_cartesian,
+                        initial_condition=initial_condition_weak_blast_wave_linear_density)
 
     limiter = semi.solver.volume_integral.limiter
     deviations = collect(values(limiter.cache.idp_bounds_delta_global))
@@ -1564,7 +1596,8 @@ end
     @test_trixi_include(joinpath(EXAMPLES_DIR,
                                  "elixir_euler_weak_blast_wave_nonconforming_rotated_sc_subcell.jl"),
                         mesh_file=mesh_file_cartesian,
-                        bar_states=false, cfl=0.3)
+                        initial_condition=initial_condition_weak_blast_wave_linear_density,
+                        bar_states=false, cfl=0.3, max_iterations_newton=60)
 
     limiter = semi.solver.volume_integral.limiter
     deviations = collect(values(limiter.cache.idp_bounds_delta_global))
@@ -1585,12 +1618,15 @@ end
     P4estMesh2D,
     P4estMesh2DRotatedCartesian
 ] tags=[:p4est_part1] begin
-    # Compute the first stage of the elixir on the same physical Cartesian mesh twice: once
-    # with aligned trees and once with differently rotated trees. Only the relative
-    # orientations of the trees at the mortars differ, so the right-hand side, the low-order
-    # state, and the local bounds must agree up to round-off. In contrast to the bounds
-    # check, this also detects orientation errors that still result in attainable bounds,
-    # e.g., wrong mortar fluxes or bounds that are too wide.
+    # Compute the first stage and the first time step of the elixir on the same physical
+    # Cartesian mesh twice: once with aligned trees and once with differently rotated trees.
+    # Only the relative orientations of the trees at the mortars differ, so the right-hand
+    # side, the low-order state, and the local bounds must agree up to round-off, and the
+    # solution after the time step (including the limiting and the correction at the
+    # mortars, only with bar states, see below) up to a small tolerance. In contrast to the
+    # bounds check, this also detects orientation errors that still result in attainable
+    # bounds, e.g., wrong mortar fluxes, bounds that are too wide, or a correction with the
+    # antidiffusive flux of a wrong node.
     mesh_file_aligned = write_rotated_cartesian_square_inp(joinpath(mktempdir(),
                                                                     "square_cartesian_aligned.inp");
                                                            rotate = false)
@@ -1617,13 +1653,21 @@ end
     # The local bounds are computed differently at mortars with bar states and with the
     # low-order solution, so check both
     for bar_states in (true, false)
-        differences = first_stage_differences(@__MODULE__, elixir, mesh_file_aligned,
-                                              mesh_file_rotated, refine_even_trees;
-                                              bar_states)
+        differences = first_step_differences(@__MODULE__, elixir, mesh_file_aligned,
+                                             mesh_file_rotated, refine_even_trees;
+                                             bar_states)
         @test differences.max_distance <= 1.0e-14
         @test differences.max_difference_du <= 1.0e-11
         @test differences.max_difference_u_low <= 1.0e-13
         @test differences.max_difference_bounds <= 1.0e-13
+        # With low-order bounds, the density at some nodes is exactly at its local bound.
+        # Then, the two-sided Zalesak-type limiter at mortars switches the whole mortar to
+        # low order for an antidiffusive flux at the level of round-off, but not for an
+        # exactly vanishing one. This amplifies round-off differences to about 1e-4 in 2D.
+        # Thus, compare the solutions after the time step only with bar states.
+        if bar_states
+            @test differences.max_difference_u_step <= 1.0e-12
+        end
 
         # Ensure that the rotated mesh contains mortars whose large-element face is
         # traversed in the opposite direction of the mortar nodes
