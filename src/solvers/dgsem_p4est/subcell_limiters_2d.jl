@@ -5,7 +5,6 @@
 @muladd begin
 #! format: noindent
 
-# In the 2d branch `idp-mortars-full`, another function, called `get_mortar_index`, is used. For 2d, it's equivalent to `get_large_surface_index`, but in 3d not.
 @inline function get_large_surface_index(indices, i, j)
     # Return the face-tangential element index, matching the layout of `surface_flux_values`
     # (cf. `surface_indices` and `mortar_fluxes_to_elements!`).
