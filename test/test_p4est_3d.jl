@@ -467,6 +467,501 @@ end
     @test_allocations(Trixi.rhs_hyperbolic!, semi, sol, 15_000)
 end
 
+@testitem "P4estMesh3D: elixir_euler_sedov_sc_subcell.jl (smoothness indicator)" setup=[
+    Setup,
+    P4estMesh3D
+] tags=[:p4est_part2] begin
+    @test_trixi_include(joinpath(EXAMPLES_DIR, "elixir_euler_sedov_sc_subcell.jl"),
+                        local_twosided_variables_cons=["rho"],
+                        local_onesided_variables_nonlinear=[(entropy_guermond_etal,
+                                                             min)],
+                        # It doesn't make much of a difference to use the indicator here, but we still want to test it.
+                        indicator=IndicatorHennemannGassner(equations, basis;
+                                                            alpha_max = 1.0,
+                                                            alpha_min = 0.001,
+                                                            alpha_smooth = false,
+                                                            variable = density_pressure),
+                        max_iterations_newton=30,
+                        l2=[
+                            0.16710411652170556,
+                            0.06527058713630006,
+                            0.06527058713627355,
+                            0.06527058713597099,
+                            0.36210526230730633
+                        ],
+                        linf=[
+                            0.912696970949476,
+                            0.60705775018353,
+                            0.6070577502284282,
+                            0.6070577502465864,
+                            4.789183446282152
+                        ],
+                        tspan=(0.0, 0.3))
+    limiter = semi.solver.volume_integral.limiter
+    @test all(isfinite, limiter.indicator.cache.alpha)
+    @test maximum(limiter.indicator.cache.alpha) > 0
+
+    deviations = collect(values(limiter.cache.idp_bounds_delta_global))
+    # deviations wrt positivity bounds due to use of smoothness indicator
+    @test maximum(deviations) <= 1.0e-13
+
+    # Ensure that we do not have excessive memory allocations
+    # (e.g., from type instabilities)
+    # Larger values for allowed allocations due to usage of custom
+    # integrator which are not *recorded* for the methods from
+    # OrdinaryDiffEq.jl
+    # Corresponding issue: https://github.com/trixi-framework/Trixi.jl/issues/1877
+    @test_allocations(Trixi.rhs_hyperbolic!, semi, sol, 15_000)
+end
+
+@testitem "P4estMesh3D: elixir_euler_weak_blast_wave_nonconforming_rotated_sc_subcell.jl" setup=[
+    Setup,
+    P4estMesh3D
+] tags=[:p4est_part2] begin
+    @test_trixi_include(joinpath(EXAMPLES_DIR,
+                                 "elixir_euler_weak_blast_wave_nonconforming_rotated_sc_subcell.jl"),
+                        # l2=[ # TODO
+                        # ],
+                        # linf=[
+                        # ]
+                        )
+
+    limiter = semi.solver.volume_integral.limiter
+    deviations = collect(values(limiter.cache.idp_bounds_delta_global))
+    @test all(isfinite, deviations)
+    # TODO: The test is still broken. I have to figure out what is going on for 3d rotated/unstructured/curved meshes.
+    @test_broken maximum(deviations) <= 1.0e-13
+
+    # Ensure that this test actually exercises mortars whose large-element face
+    # traverses at least one tangential coordinate backwards.
+    (; solver, cache) = semi
+    flipped_mortars = filter(Trixi.eachmortar(solver, cache)) do mortar
+        large_indices = cache.mortars.node_indices[2, mortar]
+        NodeIndex.IBackward in large_indices || NodeIndex.JBackward in large_indices
+    end
+    @test !isempty(flipped_mortars)
+
+    # Ensure that we do not have excessive memory allocations
+    # (e.g., from type instabilities)
+    # Larger values for allowed allocations due to usage of custom
+    # integrator which are not *recorded* for the methods from
+    # OrdinaryDiffEq.jl
+    # Corresponding issue: https://github.com/trixi-framework/Trixi.jl/issues/1877
+    @test_allocations(Trixi.rhs_hyperbolic!, semi, sol, 15_000)
+end
+
+# Write a standard Abaqus mesh file of a Cartesian mesh of [-1, 1]^3 with 2 x 2 x 2 trees,
+# whose local coordinate systems are rotated differently. This allows testing the
+# handling of the relative orientations of trees at mortars separately from the geometry.
+@testsnippet P4estMesh3DRotatedCartesian begin
+    # With `rotate = false`, all trees are aligned with the coordinate axes, which yields
+    # the same physical mesh with identical tree indices.
+    function write_rotated_cartesian_cube_inp(mesh_file; rotate = true)
+        n_cells = 2
+
+        # All 24 proper rotations of the reference cube, i.e., the signed permutation
+        # matrices with determinant +1. Improper rotations would yield left-handed trees.
+        even_permutations = ((1, 2, 3), (2, 3, 1), (3, 1, 2))
+        odd_permutations = ((1, 3, 2), (2, 1, 3), (3, 2, 1))
+        rotations = Matrix{Int}[]
+        for permutation in (even_permutations..., odd_permutations...),
+            signs in Iterators.product((1, -1), (1, -1), (1, -1))
+
+            parity = permutation in even_permutations ? 1 : -1
+            prod(signs) == parity || continue
+            rotation = zeros(Int, 3, 3)
+            for row in 1:3
+                rotation[row, permutation[row]] = signs[row]
+            end
+            push!(rotations, rotation)
+        end
+
+        # Reference coordinates of the corners in the node order of Abaqus `C3D8` elements
+        corners = ((-1, -1, -1), (1, -1, -1), (1, 1, -1), (-1, 1, -1),
+                   (-1, -1, 1), (1, -1, 1), (1, 1, 1), (-1, 1, 1))
+        node_id(i, j, k) = 1 + i + (n_cells + 1) * (j + (n_cells + 1) * k)
+
+        # The elixir `elixir_euler_weak_blast_wave_nonconforming_rotated_sc_subcell.jl`
+        # refines all trees with an even (zero-based) index. Order the cells like a
+        # checkerboard such that every inner tree face connects a refined tree with an
+        # unrefined one. This creates mortars between many differently rotated pairs of
+        # trees.
+        cells = vec(collect(Iterators.product(0:(n_cells - 1), 0:(n_cells - 1),
+                                              0:(n_cells - 1))))
+        cells_even = filter(cell -> iseven(sum(cell)), cells)
+        cells_odd = filter(cell -> isodd(sum(cell)), cells)
+        cells = collect(Iterators.flatten(zip(cells_even, cells_odd)))
+
+        open(mesh_file, "w") do io
+            println(io, "*Heading")
+            println(io, " Cartesian cube with rotated trees")
+            println(io, "*NODE")
+            for k in 0:n_cells, j in 0:n_cells, i in 0:n_cells
+                x = -1 + 2 * i / n_cells
+                y = -1 + 2 * j / n_cells
+                z = -1 + 2 * k / n_cells
+                println(io, node_id(i, j, k), ", ", x, ", ", y, ", ", z)
+            end
+            println(io, "******* E L E M E N T S *************")
+            println(io, "*ELEMENT, type=C3D8, ELSET=Volume1")
+            for (tree, cell) in enumerate(cells)
+                # Use different rotations for all trees (`7` and `24` are coprime)
+                if rotate
+                    rotation = rotations[mod1(7 * tree, length(rotations))]
+                else
+                    rotation = [1 0 0; 0 1 0; 0 0 1]
+                end
+                # The corner `corner` of the reference element is mapped to the physical
+                # corner `cell + (rotation * corner + 1) / 2` (in units of cells).
+                element_nodes = map(corners) do corner
+                    offset = (rotation * collect(corner) .+ 1) .÷ 2
+                    return node_id((cell .+ Tuple(offset))...)
+                end
+                println(io, tree, ", ", join(element_nodes, ", "))
+            end
+        end
+
+        return mesh_file
+    end
+
+    # Weak blast wave of the elixir with a linear instead of a constant density. Outside
+    # of the blast, the pressure is constant and the velocity is zero, so the background is
+    # in equilibrium. Now, the density varies along all mortar faces. Thus, using a wrong
+    # node at a flipped or transposed mortar changes the local bounds of the density.
+    function initial_condition_weak_blast_wave_linear_density(x, t,
+                                                              equations::CompressibleEulerEquations3D)
+        inicenter = SVector(-0.3, 0.2, -0.1)
+        r = sqrt(sum(abs2, x - inicenter))
+        rho = 1.1 + 0.1 * (x[1] + 2 * x[2] + 3 * x[3])
+        p = r > 0.25 ? 1.0 : 2.0
+        return prim2cons(SVector(rho, 0.0, 0.0, 0.0, p), equations)
+    end
+
+    # Map every node of `semi_a` to the node of `semi_b` at the same physical position.
+    # The elements and nodes of both semidiscretizations may be ordered differently (e.g.,
+    # because of differently rotated trees). Elements are matched by their centers and
+    # nodes by their coordinates. Also return the maximum distance of the matched nodes,
+    # which must be at the level of round-off.
+    function match_nodes_by_position(semi_a, semi_b)
+        x_a = semi_a.cache.elements.node_coordinates
+        x_b = semi_b.cache.elements.node_coordinates
+        size(x_a) == size(x_b) ||
+            throw(ArgumentError("the meshes have different numbers of elements"))
+        n_elements = size(x_a)[end]
+        x_a = reshape(x_a, size(x_a, 1), :, n_elements)
+        x_b = reshape(x_b, size(x_b, 1), :, n_elements)
+
+        element_center(x, element) = vec(sum(view(x, :, :, element), dims = 2)) /
+                                     size(x, 2)
+        centers_b = [element_center(x_b, element) for element in axes(x_b, 3)]
+
+        mapping = Matrix{Tuple{Int, Int}}(undef, size(x_a, 2), n_elements)
+        max_distance = 0.0
+        for element_a in axes(x_a, 3)
+            center_a = element_center(x_a, element_a)
+            element_b = argmin(element -> maximum(abs, centers_b[element] - center_a),
+                               axes(x_b, 3))
+            for node_a in axes(x_a, 2)
+                function distance(node)
+                    maximum(abs,
+                            view(x_b, :, node, element_b) -
+                            view(x_a, :, node_a, element_a))
+                end
+                node_b = argmin(distance, axes(x_b, 2))
+                max_distance = max(max_distance, distance(node_b))
+                mapping[node_a, element_a] = (node_b, element_b)
+            end
+        end
+
+        return mapping, max_distance
+    end
+
+    # Maximum difference of two nodal arrays with `n_variables` entries per node, whose
+    # nodes are matched by `mapping` (see `match_nodes_by_position`)
+    function max_difference_by_position(mapping, array_a, array_b, n_variables)
+        n_nodes, n_elements = size(mapping)
+        a = reshape(array_a, n_variables, n_nodes, n_elements)
+        b = reshape(array_b, n_variables, n_nodes, n_elements)
+        max_difference = 0.0
+        for element_a in 1:n_elements, node_a in 1:n_nodes
+            node_b, element_b = mapping[node_a, element_a]
+            max_difference = max(max_difference,
+                                 maximum(abs,
+                                         view(b, :, node_b, element_b) -
+                                         view(a, :, node_a, element_a)))
+        end
+        return max_difference
+    end
+
+    # Compute the first stage and the first time step of the `elixir` on the meshes
+    # `mesh_file_a` and `mesh_file_b`, which describe the same physical mesh. Return
+    # the maximum differences of the right-hand side, the low-order state, and the
+    # local bounds of the first stage, and of the solution after the first time step,
+    # as well as the semidiscretization of `mesh_file_b`. The quantities of the first
+    # stage depend on the relative orientation of the trees at the mortars, but not yet
+    # on the limiting. The time step includes the limiting and the correction at the
+    # mortars. The subcell limiting amplifies round-off differences (e.g., from a
+    # different order of floating-point operations), so the solutions after the time
+    # step agree only up to a larger tolerance.
+    function first_step_differences(mod, elixir, mesh_file_a, mesh_file_b, refine_fn_c;
+                                    bar_states, dt = 1.0e-3)
+        semis = map((mesh_file_a, mesh_file_b)) do mesh_file
+            # Store `semi` right away, since the next run overwrites the global variables.
+            # Including both runs into the same module reuses the compiled code.
+            trixi_include(mod, elixir; mesh_file = mesh_file, refine_fn_c = refine_fn_c,
+                          bar_states = bar_states,
+                          initial_condition = initial_condition_weak_blast_wave_linear_density,
+                          max_iterations_newton = 60, sol = nothing)
+            return getfield(mod, :semi)
+        end
+        # The elixir defines new methods (e.g., the initial condition), so continue in the
+        # latest world age
+        return Base.invokelatest(_first_step_differences, semis..., dt)
+    end
+
+    function _first_step_differences(semi_a, semi_b, dt)
+        mapping, max_distance = match_nodes_by_position(semi_a, semi_b)
+        n_variables = Trixi.nvariables(semi_a.equations)
+
+        stages = map((semi_a, semi_b)) do semi
+            u_ode = compute_coefficients(0.0, semi)
+            du_ode = similar(u_ode)
+            Trixi.rhs_hyperbolic!(du_ode, u_ode, semi, 0.0)
+            u_low_ode = u_ode + dt * du_ode
+            # Compute the local bounds (with bar states, they are already computed in the
+            # right-hand side) and apply the limiting to a copy of the low-order state
+            SubcellLimiterIDPCorrection()(copy(u_low_ode), semi, 0.0, dt,
+                                          semi.solver.volume_integral)
+            (; limiter) = semi.solver.volume_integral
+            (; variable_bounds) = limiter.cache.subcell_limiter_coefficients
+            return (; du_ode, u_low_ode,
+                    bounds = Dict(key => copy(value)
+                                  for (key, value) in variable_bounds))
+        end
+        stage_a, stage_b = stages
+
+        max_difference_du = max_difference_by_position(mapping, stage_a.du_ode,
+                                                       stage_b.du_ode, n_variables)
+        max_difference_u_low = max_difference_by_position(mapping, stage_a.u_low_ode,
+                                                          stage_b.u_low_ode, n_variables)
+        max_difference_bounds = maximum(keys(stage_a.bounds)) do key
+            return max_difference_by_position(mapping, stage_a.bounds[key],
+                                              stage_b.bounds[key], 1)
+        end
+
+        # Perform one complete time step with the fixed time step size `dt` (without the
+        # `StepsizeCallback`, whose time step size may differ by round-off)
+        u_step = map((semi_a, semi_b)) do semi
+            ode = semidiscretize(semi, (0.0, dt))
+            alg = Trixi.SimpleSSPRK33(stage_callbacks = (SubcellLimiterIDPCorrection(),))
+            sol = Trixi.solve(ode, alg; dt = dt)
+            return sol.u[end]
+        end
+        max_difference_u_step = max_difference_by_position(mapping, u_step...,
+                                                           n_variables)
+
+        return (; max_distance, max_difference_du, max_difference_u_low,
+                max_difference_bounds, max_difference_u_step, semi_b)
+    end
+end
+
+@testitem "P4estMesh3D: elixir_euler_weak_blast_wave_nonconforming_rotated_sc_subcell.jl (Cartesian)" setup=[
+    Setup,
+    P4estMesh3D,
+    P4estMesh3DRotatedCartesian
+] tags=[:p4est_part2] begin
+    # The unstructured mesh of the elixir has non-planar faces, i.e., it is effectively
+    # curvilinear at the mortars. Here, we use a Cartesian mesh with differently rotated
+    # trees instead. Thus, this test checks the handling of the relative orientations at
+    # mortars separately from the geometry.
+    mesh_file_cartesian = write_rotated_cartesian_cube_inp(joinpath(mktempdir(),
+                                                                    "cube_cartesian_rotated.inp"))
+
+    @test_trixi_include(joinpath(EXAMPLES_DIR,
+                                 "elixir_euler_weak_blast_wave_nonconforming_rotated_sc_subcell.jl"),
+                        mesh_file=mesh_file_cartesian,
+                        initial_condition=initial_condition_weak_blast_wave_linear_density)
+
+    limiter = semi.solver.volume_integral.limiter
+    deviations = collect(values(limiter.cache.idp_bounds_delta_global))
+    @test all(isfinite, deviations)
+    @test maximum(deviations) <= 1.0e-13
+
+    # Ensure that this test actually exercises mortars whose large-element face
+    # traverses at least one tangential coordinate backwards (flipped) and mortars
+    # whose first tangential large-element index follows the second mortar coordinate
+    # (transposed).
+    (; solver, cache) = semi
+    tangential_large_indices = map(Trixi.eachmortar(solver, cache)) do mortar
+        large_indices = cache.mortars.node_indices[2, mortar]
+        return [index
+                for index in large_indices
+                if index !== NodeIndex.Begin && index !== NodeIndex.End]
+    end
+    @test any(tangential_large_indices) do indices
+        return NodeIndex.IBackward in indices || NodeIndex.JBackward in indices
+    end
+    @test any(tangential_large_indices) do indices
+        return indices[1] === NodeIndex.JForward || indices[1] === NodeIndex.JBackward
+    end
+
+    # Ensure that we do not have excessive memory allocations
+    # (e.g., from type instabilities)
+    # Larger values for allowed allocations due to usage of custom
+    # integrator which are not *recorded* for the methods from
+    # OrdinaryDiffEq.jl
+    # Corresponding issue: https://github.com/trixi-framework/Trixi.jl/issues/1877
+    @test_allocations(Trixi.rhs_hyperbolic!, semi, sol, 15_000)
+end
+
+@testitem "P4estMesh3D: elixir_euler_weak_blast_wave_nonconforming_rotated_sc_subcell.jl (Cartesian, low-order bounds)" setup=[
+    Setup,
+    P4estMesh3D,
+    P4estMesh3DRotatedCartesian
+] tags=[:p4est_part2] begin
+    # Same as the test above, but without bar states. Then, the local bounds at mortars
+    # are computed from the neighboring nodes across the mortar
+    # (`calc_bounds_twosided_mortar!` and `calc_bounds_onesided_mortar!`), which depends
+    # on the relative orientation of the trees as well.
+    mesh_file_cartesian = write_rotated_cartesian_cube_inp(joinpath(mktempdir(),
+                                                                    "cube_cartesian_rotated.inp"))
+
+    @test_trixi_include(joinpath(EXAMPLES_DIR,
+                                 "elixir_euler_weak_blast_wave_nonconforming_rotated_sc_subcell.jl"),
+                        mesh_file=mesh_file_cartesian,
+                        initial_condition=initial_condition_weak_blast_wave_linear_density,
+                        bar_states=false, cfl=0.3)
+
+    limiter = semi.solver.volume_integral.limiter
+    deviations = collect(values(limiter.cache.idp_bounds_delta_global))
+    @test all(isfinite, deviations)
+    @test maximum(deviations) <= 1.0e-13
+
+    # Ensure that we do not have excessive memory allocations
+    # (e.g., from type instabilities)
+    # Larger values for allowed allocations due to usage of custom
+    # integrator which are not *recorded* for the methods from
+    # OrdinaryDiffEq.jl
+    # Corresponding issue: https://github.com/trixi-framework/Trixi.jl/issues/1877
+    @test_allocations(Trixi.rhs_hyperbolic!, semi, sol, 15_000)
+end
+
+@testitem "P4estMesh3D: elixir_euler_weak_blast_wave_nonconforming_rotated_sc_subcell.jl (rotation invariance)" setup=[
+    Setup,
+    P4estMesh3D,
+    P4estMesh3DRotatedCartesian
+] tags=[:p4est_part2] begin
+    # Compute the first stage and the first time step of the elixir on the same physical
+    # Cartesian mesh twice: once with aligned trees and once with differently rotated trees.
+    # Only the relative orientations of the trees at the mortars differ, so the right-hand
+    # side, the low-order state, and the local bounds must agree up to round-off, and the
+    # solution after the time step (including the limiting and the correction at the
+    # mortars, only with bar states, see below) up to a small tolerance. In contrast to the
+    # bounds check, this also detects orientation errors that still result in attainable
+    # bounds, e.g., wrong mortar fluxes, bounds that are too wide, or a correction with the
+    # antidiffusive flux of a wrong node.
+    mesh_file_aligned = write_rotated_cartesian_cube_inp(joinpath(mktempdir(),
+                                                                  "cube_cartesian_aligned.inp");
+                                                         rotate = false)
+    mesh_file_rotated = write_rotated_cartesian_cube_inp(joinpath(mktempdir(),
+                                                                  "cube_cartesian_rotated.inp"))
+
+    # The elixir refines a corner child of the trees in local coordinates. Its physical
+    # position depends on the rotation of the tree. Instead, refine all children of every
+    # tree with an even (zero-based) index, which yields the same physical mesh for both
+    # orientations. Thanks to the checkerboard ordering of the trees, all inner tree faces
+    # are mortars.
+    refine_even_trees = @cfunction((p8est, which_tree, quadrant)->begin
+                                       quadrant_obj = unsafe_load(quadrant)
+                                       return Cint(iseven(convert(Int, which_tree)) &&
+                                                   quadrant_obj.level < 1)
+                                   end,
+                                   Cint,
+                                   (Ptr{Trixi.p8est_t}, Ptr{Trixi.p4est_topidx_t},
+                                    Ptr{Trixi.p8est_quadrant_t}))
+
+    elixir = joinpath(EXAMPLES_DIR,
+                      "elixir_euler_weak_blast_wave_nonconforming_rotated_sc_subcell.jl")
+
+    # The local bounds are computed differently at mortars with bar states and with the
+    # low-order solution, so check both
+    for bar_states in (true, false)
+        differences = first_step_differences(@__MODULE__, elixir, mesh_file_aligned,
+                                             mesh_file_rotated, refine_even_trees;
+                                             bar_states)
+        @test differences.max_distance <= 1.0e-14
+        @test differences.max_difference_du <= 1.0e-11
+        @test differences.max_difference_u_low <= 1.0e-13
+        @test differences.max_difference_bounds <= 1.0e-13
+        # With low-order bounds, the density at some nodes is exactly at its local bound.
+        # Then, the two-sided Zalesak-type limiter at mortars switches the whole mortar to
+        # low order for an antidiffusive flux at the level of round-off, but not for an
+        # exactly vanishing one. This amplifies round-off differences to about 1e-4 in 2D.
+        # Thus, compare the solutions after the time step only with bar states.
+        if bar_states
+            @test differences.max_difference_u_step <= 1.0e-12
+        end
+
+        # Ensure that the rotated mesh contains flipped and transposed mortars
+        # (see the test "... (Cartesian)" above)
+        (; solver, cache) = differences.semi_b
+        @test Trixi.nmortars(solver, cache) == 12
+        tangential_large_indices = map(Trixi.eachmortar(solver, cache)) do mortar
+            large_indices = cache.mortars.node_indices[2, mortar]
+            return [index
+                    for index in large_indices
+                    if index !== NodeIndex.Begin && index !== NodeIndex.End]
+        end
+        @test any(tangential_large_indices) do indices
+            return NodeIndex.IBackward in indices || NodeIndex.JBackward in indices
+        end
+        @test any(tangential_large_indices) do indices
+            return indices[1] === NodeIndex.JForward || indices[1] === NodeIndex.JBackward
+        end
+    end
+end
+
+@testitem "P4estMesh3D: elixir_euler_weak_blast_wave_nonconforming_rotated_sc_subcell.jl (sheared)" setup=[
+    Setup,
+    P4estMesh3D,
+    P4estMesh3DRotatedCartesian
+] tags=[:p4est_part2] begin
+    # Affine (sheared) version of the Cartesian mesh with differently rotated trees.
+    # The mesh is not Cartesian, but all faces are planar parallelograms. Thus, the
+    # normal vectors of the large element at a mortar are exactly four times the
+    # (negative) normal vectors of the small elements, which is assumed by the low-order
+    # mortar flux (see `calc_mortar_flux_low_order!`). In contrast, the unstructured mesh
+    # of the elixir has non-planar faces, where this assumption does not hold.
+    mesh_file_cartesian = write_rotated_cartesian_cube_inp(joinpath(mktempdir(),
+                                                                    "cube_cartesian_rotated.inp"))
+
+    function mapping_sheared(x, y, z)
+        return SVector(x + 0.3 * y + 0.1 * z,
+                       y + 0.2 * z,
+                       z + 0.1 * x)
+    end
+
+    @test_trixi_include(joinpath(EXAMPLES_DIR,
+                                 "elixir_euler_weak_blast_wave_nonconforming_rotated_sc_subcell.jl"),
+                        mesh_file=mesh_file_cartesian,
+                        mesh=P4estMesh{3}(mesh_file_cartesian, polydeg = 3,
+                                          mapping = mapping_sheared,
+                                          initial_refinement_level = 0))
+
+    limiter = semi.solver.volume_integral.limiter
+    deviations = collect(values(limiter.cache.idp_bounds_delta_global))
+    @test all(isfinite, deviations)
+    @test maximum(deviations) <= 1.0e-13
+
+    # Ensure that we do not have excessive memory allocations
+    # (e.g., from type instabilities)
+    # Larger values for allowed allocations due to usage of custom
+    # integrator which are not *recorded* for the methods from
+    # OrdinaryDiffEq.jl
+    # Corresponding issue: https://github.com/trixi-framework/Trixi.jl/issues/1877
+    @test_allocations(Trixi.rhs_hyperbolic!, semi, sol, 15_000)
+end
+
 @testitem "P4estMesh3D: elixir_euler_sedov_sc_subcell.jl (local limiting, nonperiodic)" setup=[
     Setup,
     P4estMesh3D
@@ -507,6 +1002,48 @@ end
     @test_allocations(Trixi.rhs_hyperbolic!, semi, sol, 15_000)
 end
 
+@testitem "P4estMesh3D: elixir_euler_sedov_sc_subcell.jl (local limiting with bar states, nonperiodic)" setup=[
+    Setup,
+    P4estMesh3D
+] tags=[:p4est_part2] begin
+    @test_trixi_include(joinpath(EXAMPLES_DIR, "elixir_euler_sedov_sc_subcell.jl"),
+                        local_twosided_variables_cons=["rho"],
+                        local_onesided_variables_nonlinear=[(entropy_guermond_etal,
+                                                             min)],
+                        max_iterations_newton=50,
+                        periodicity=false,
+                        boundary_conditions=BoundaryConditionDirichlet(initial_condition),
+                        bar_states=true,
+                        cfl=0.9,
+                        l2=[
+                            0.20664092797058328,
+                            0.07834477074929494,
+                            0.07834477074918578,
+                            0.07834477074927687,
+                            0.36844071095834796
+                        ],
+                        linf=[
+                            2.1955119237023903,
+                            1.7688566505434293,
+                            1.768856650542477,
+                            1.7688566505386643,
+                            4.874632571970922
+                        ],
+                        tspan=(0.0, 0.3))
+    limiter = semi.solver.volume_integral.limiter
+    deviations = collect(values(limiter.cache.idp_bounds_delta_global))
+    @test all(isfinite, deviations)
+    @test maximum(deviations) <= 1.0e-13
+
+    # Ensure that we do not have excessive memory allocations
+    # (e.g., from type instabilities)
+    # Larger values for allowed allocations due to usage of custom
+    # integrator which are not *recorded* for the methods from
+    # OrdinaryDiffEq.jl
+    # Corresponding issue: https://github.com/trixi-framework/Trixi.jl/issues/1877
+    @test_allocations(Trixi.rhs_hyperbolic!, semi, sol, 15_000)
+end
+
 @testitem "P4estMesh3D: elixir_euler_sedov.jl (HLLE)" setup=[Setup, P4estMesh3D] tags=[:p4est_part2] begin
     @test_trixi_include(joinpath(EXAMPLES_DIR, "elixir_euler_sedov.jl"),
                         l2=[
@@ -528,6 +1065,224 @@ end
     # Ensure that we do not have excessive memory allocations
     # (e.g., from type instabilities)
     @test_allocations(Trixi.rhs_hyperbolic!, semi, sol, 1000)
+end
+
+@testitem "P4estMesh3D: elixir_euler_mortar_sc_subcell.jl (conservation)" setup=[
+    Setup,
+    P4estMesh3D
+] tags=[:p4est_part2] begin
+    @test_trixi_include(joinpath(EXAMPLES_DIR, "elixir_euler_mortar_sc_subcell.jl"),
+                        tspan=(0.0, 0.2),
+                        pure_low_order=true)
+    # Check for conservation
+    state_integrals = Trixi.integrate(sol.u[2], semi)
+    initial_state_integrals = analysis_callback.affect!.initial_state_integrals
+
+    @test isapprox(state_integrals[1], initial_state_integrals[1], atol = 1e-12)
+    @test isapprox(state_integrals[2], initial_state_integrals[2], atol = 1e-12)
+    @test isapprox(state_integrals[3], initial_state_integrals[3], atol = 1e-12)
+    @test isapprox(state_integrals[4], initial_state_integrals[4], atol = 1e-12)
+    @test isapprox(state_integrals[5], initial_state_integrals[5], atol = 5e-11)
+end
+
+@testitem "P4estMesh3D: elixir_euler_mortar_sc_subcell.jl (no limiting)" setup=[
+    Setup,
+    P4estMesh3D
+] tags=[:p4est_part2] begin
+    @test_trixi_include(joinpath(EXAMPLES_DIR, "elixir_euler_mortar_sc_subcell.jl"),
+                        l2=[
+                            0.007562214045239935,
+                            0.00756221404523994,
+                            0.007562214045239941,
+                            0.007562214045239938,
+                            0.011343321067859378
+                        ],
+                        linf=[
+                            0.14571974943732954,
+                            0.14571974943732954,
+                            0.14571974943732943,
+                            0.14571974943732932,
+                            0.21857962415599363
+                        ],
+                        tspan=(0.0, 0.2))
+    # Ensure that we do not have excessive memory allocations
+    # (e.g., from type instabilities)
+    # Larger values for allowed allocations due to usage of custom
+    # integrator which are not *recorded* for the methods from
+    # OrdinaryDiffEq.jl
+    # Corresponding issue: https://github.com/trixi-framework/Trixi.jl/issues/1877
+    @test_allocations(Trixi.rhs_hyperbolic!, semi, sol, 15000)
+end
+
+@testitem "P4estMesh3D: elixir_euler_mortar_sc_subcell.jl (positivity limiting)" setup=[
+    Setup,
+    P4estMesh3D
+] tags=[:p4est_part2] begin
+    @test_trixi_include(joinpath(EXAMPLES_DIR, "elixir_euler_mortar_sc_subcell.jl"),
+                        positivity_variables_cons=["rho"],
+                        positivity_variables_nonlinear=[pressure],
+                        l2=[
+                            0.007562214045239936,
+                            0.007562214045239943,
+                            0.007562214045239941,
+                            0.007562214045239942,
+                            0.011343321067859404
+                        ],
+                        linf=[
+                            0.14571974943732954,
+                            0.14571974943732965,
+                            0.14571974943732957,
+                            0.1457197494373294,
+                            0.21857962415599363
+                        ],
+                        tspan=(0.0, 0.2))
+    limiter = semi.solver.volume_integral.limiter
+    deviations = collect(values(limiter.cache.idp_bounds_delta_global))
+    @test all(isfinite, deviations)
+    @test maximum(deviations) <= 1.0e-13
+
+    # Ensure that we do not have excessive memory allocations
+    # (e.g., from type instabilities)
+    # Larger values for allowed allocations due to usage of custom
+    # integrator which are not *recorded* for the methods from
+    # OrdinaryDiffEq.jl
+    # Corresponding issue: https://github.com/trixi-framework/Trixi.jl/issues/1877
+    @test_allocations(Trixi.rhs_hyperbolic!, semi, sol, 15000)
+end
+
+@testitem "P4estMesh3D: elixir_euler_mortar_sc_subcell.jl (local limiting)" setup=[
+    Setup,
+    P4estMesh3D
+] tags=[:p4est_part2] begin
+    @test_trixi_include(joinpath(EXAMPLES_DIR, "elixir_euler_mortar_sc_subcell.jl"),
+                        positivity_variables_cons=["rho"],
+                        positivity_variables_nonlinear=[pressure],
+                        local_twosided_variables_cons=["rho"],
+                        local_onesided_variables_nonlinear=[(entropy_guermond_etal,
+                                                             min)],
+                        cfl=0.7,
+                        l2=[
+                            0.003892927829999574,
+                            0.0038929278299995734,
+                            0.003892927829999573,
+                            0.003892927829999575,
+                            0.00583939174499918
+                        ],
+                        linf=[
+                            0.13349603922970077,
+                            0.13349603922970088,
+                            0.1334960392297011,
+                            0.13349603922970088,
+                            0.20024405884454977
+                        ],
+                        tspan=(0.0, 0.1),)
+    limiter = semi.solver.volume_integral.limiter
+    deviations = collect(values(limiter.cache.idp_bounds_delta_global))
+    @test all(isfinite, deviations)
+    # The entropy bound is of order 1e3 here (rho_0 = 0.01, p = 1). Newton's method accepts
+    # deviations relative to the bound (abstol * |bound| ≈ 1.6e-11), so the absolute
+    # deviation is larger than in other setups.
+    @test maximum(deviations) <= 2.0e-11
+
+    # Ensure that we do not have excessive memory allocations
+    # (e.g., from type instabilities)
+    # Larger values for allowed allocations due to usage of custom
+    # integrator which are not *recorded* for the methods from
+    # OrdinaryDiffEq.jl
+    # Corresponding issue: https://github.com/trixi-framework/Trixi.jl/issues/1877
+    @test_allocations(Trixi.rhs_hyperbolic!, semi, sol, 15_000)
+end
+
+@testitem "P4estMesh3D: elixir_euler_mortar_sc_subcell.jl (local limiting with bar states)" setup=[
+    Setup,
+    P4estMesh3D
+] tags=[:p4est_part2] begin
+    @test_trixi_include(joinpath(EXAMPLES_DIR, "elixir_euler_mortar_sc_subcell.jl"),
+                        positivity_variables_cons=["rho"],
+                        positivity_variables_nonlinear=[pressure],
+                        local_twosided_variables_cons=["rho"],
+                        local_onesided_variables_nonlinear=[(entropy_guermond_etal,
+                                                             min)],
+                        cfl=0.9,
+                        bar_states=true,
+                        l2=[
+                            0.0007711908984677641,
+                            0.0007711908984677654,
+                            0.0007711908984677653,
+                            0.0007711908984677654,
+                            0.0011567863477016428
+                        ],
+                        linf=[
+                            0.014715333928634389,
+                            0.014715333928634389,
+                            0.014715333928634389,
+                            0.014715333928634389,
+                            0.022073000892951278
+                        ],
+                        tspan=(0.0, 0.02),)
+    limiter = semi.solver.volume_integral.limiter
+    deviations = collect(values(limiter.cache.idp_bounds_delta_global))
+    @test all(isfinite, deviations)
+    # The entropy bound is of order 1e3 here (rho_0 = 0.01, p = 1). Newton's method accepts
+    # deviations relative to the bound (abstol * |bound| ≈ 1.6e-11), so the absolute
+    # deviation is larger than in other setups.
+    @test maximum(deviations) <= 2.0e-11
+
+    # Ensure that we do not have excessive memory allocations
+    # (e.g., from type instabilities)
+    # Larger values for allowed allocations due to usage of custom
+    # integrator which are not *recorded* for the methods from
+    # OrdinaryDiffEq.jl
+    # Corresponding issue: https://github.com/trixi-framework/Trixi.jl/issues/1877
+    @test_allocations(Trixi.rhs_hyperbolic!, semi, sol, 15_000)
+end
+
+@testitem "P4estMesh3D: elixir_euler_mortar_sc_subcell.jl (smoothness indicator)" setup=[
+    Setup,
+    P4estMesh3D
+] tags=[:p4est_part2] begin
+    @test_trixi_include(joinpath(EXAMPLES_DIR, "elixir_euler_mortar_sc_subcell.jl"),
+                        positivity_variables_cons=["rho"],
+                        positivity_variables_nonlinear=[pressure],
+                        local_twosided_variables_cons=["rho"],
+                        local_onesided_variables_nonlinear=[(entropy_guermond_etal,
+                                                             min)],
+                        indicator=IndicatorHennemannGassner(equations, basis;
+                                                            alpha_max = 1.0,
+                                                            alpha_min = 0.001,
+                                                            alpha_smooth = false,
+                                                            variable = density_pressure),
+                        cfl=0.7,
+                        l2=[
+                            0.0038906347490625516,
+                            0.0038906347490625533,
+                            0.0038906347490625538,
+                            0.0038906347490625533,
+                            0.00583595212359348
+                        ],
+                        linf=[
+                            0.13511338699170905,
+                            0.135113386991709,
+                            0.135113386991709,
+                            0.13511338699170927,
+                            0.2026700804875632
+                        ],
+                        tspan=(0.0, 0.1),)
+    limiter = semi.solver.volume_integral.limiter
+    @test all(isfinite, limiter.indicator.cache.alpha)
+    @test maximum(limiter.indicator.cache.alpha) > 0
+
+    deviations = collect(values(limiter.cache.idp_bounds_delta_global))
+    # deviations wrt positivity bounds due to use of smoothness indicator
+    @test maximum(deviations) <= 1.0e-13
+
+    # Ensure that we do not have excessive memory allocations
+    # (e.g., from type instabilities)
+    # Larger values for allowed allocations due to usage of custom
+    # integrator which are not *recorded* for the methods from
+    # OrdinaryDiffEq.jl
+    # Corresponding issue: https://github.com/trixi-framework/Trixi.jl/issues/1877
+    @test_allocations(Trixi.rhs_hyperbolic!, semi, sol, 15_000)
 end
 
 @testitem "P4estMesh3D: elixir_euler_source_terms_nonconforming_earth.jl" setup=[
@@ -678,6 +1433,123 @@ end
     # Ensure that we do not have excessive memory allocations
     # (e.g., from type instabilities)
     @test_allocations(Trixi.rhs_hyperbolic!, semi, sol, 1000)
+end
+
+@testitem "P4estMesh3D: elixir_euler_source_terms_nonperiodic_hohqmesh_sc_subcell.jl (positivity limiting)" setup=[
+    Setup,
+    P4estMesh3D
+] tags=[:p4est_part2] begin
+    @test_trixi_include(joinpath(EXAMPLES_DIR,
+                                 "elixir_euler_source_terms_nonperiodic_hohqmesh_sc_subcell.jl"),
+                        l2=[
+                            0.0010625880666563514,
+                            0.0011220178360278588,
+                            0.001175570902488149,
+                            0.0013866847769005606,
+                            0.002942603300074813
+                        ],
+                        linf=[
+                            0.019666290518305374,
+                            0.019355047676718584,
+                            0.02588920954597862,
+                            0.022936612741258244,
+                            0.04983574326863449
+                        ],
+                        tspan=(0.0, 0.3))
+    limiter = semi.solver.volume_integral.limiter
+    deviations = collect(values(limiter.cache.idp_bounds_delta_global))
+    @test all(isfinite, deviations)
+    @test maximum(deviations) <= 1.0e-13
+
+    # Ensure that we do not have excessive memory allocations
+    # (e.g., from type instabilities)
+    # Larger values for allowed allocations due to usage of custom
+    # integrator which are not *recorded* for the methods from
+    # OrdinaryDiffEq.jl
+    # Corresponding issue: https://github.com/trixi-framework/Trixi.jl/issues/1877
+    @test_allocations(Trixi.rhs_hyperbolic!, semi, sol, 15_000)
+end
+
+@testitem "P4estMesh3D: elixir_euler_source_terms_nonperiodic_hohqmesh_sc_subcell.jl (local limiting)" setup=[
+    Setup,
+    P4estMesh3D
+] tags=[:p4est_part2] begin
+    @test_trixi_include(joinpath(EXAMPLES_DIR,
+                                 "elixir_euler_source_terms_nonperiodic_hohqmesh_sc_subcell.jl"),
+                        local_twosided_variables_cons=["rho"],
+                        local_onesided_variables_nonlinear=[(entropy_guermond_etal,
+                                                             min)],
+                        max_iterations_newton=30,
+                        l2=[
+                            0.0154966209970497,
+                            0.015618336651674206,
+                            0.015504908933683717,
+                            0.01721129288206793,
+                            0.0655221623420597
+                        ],
+                        linf=[
+                            0.07817566973342349,
+                            0.11728130311884066,
+                            0.11269917421444986,
+                            0.08129233683135717,
+                            0.30178873431989395
+                        ],
+                        tspan=(0.0, 0.3))
+    limiter = semi.solver.volume_integral.limiter
+    deviations = collect(values(limiter.cache.idp_bounds_delta_global))
+    @test all(isfinite, deviations)
+    @test maximum(deviations) <= 1.0e-13
+
+    # Ensure that we do not have excessive memory allocations
+    # (e.g., from type instabilities)
+    # Larger values for allowed allocations due to usage of custom
+    # integrator which are not *recorded* for the methods from
+    # OrdinaryDiffEq.jl
+    # Corresponding issue: https://github.com/trixi-framework/Trixi.jl/issues/1877
+    @test_allocations(Trixi.rhs_hyperbolic!, semi, sol, 15_000)
+end
+
+@testitem "P4estMesh3D: elixir_euler_source_terms_nonperiodic_hohqmesh_sc_subcell.jl (local limiting with bar states)" setup=[
+    Setup,
+    P4estMesh3D
+] tags=[:p4est_part2] begin
+    @test_trixi_include(joinpath(EXAMPLES_DIR,
+                                 "elixir_euler_source_terms_nonperiodic_hohqmesh_sc_subcell.jl"),
+                        local_twosided_variables_cons=["rho"],
+                        local_onesided_variables_nonlinear=[(entropy_guermond_etal,
+                                                             min)],
+                        max_iterations_newton=30,
+                        bar_states=true,
+                        cfl=0.9,
+                        l2=[
+                            0.01388115935058726,
+                            0.012900579990090585,
+                            0.012834496420163384,
+                            0.013889734737157086,
+                            0.05340616553798114
+                        ],
+                        linf=[
+                            0.11189794386116692,
+                            0.10684535899357916,
+                            0.12603898365517008,
+                            0.14332314456406703,
+                            0.3155614999848879
+                        ],
+                        tspan=(0.0, 0.3))
+    limiter = semi.solver.volume_integral.limiter
+    deviations = collect(values(limiter.cache.idp_bounds_delta_global))
+    @test all(isfinite, deviations)
+    # TODO: The bar state should consider the source terms. This is currently not implemented.
+    # Therefore, this test is broken.
+    @test_broken maximum(deviations) <= 1.0e-13
+
+    # Ensure that we do not have excessive memory allocations
+    # (e.g., from type instabilities)
+    # Larger values for allowed allocations due to usage of custom
+    # integrator which are not *recorded* for the methods from
+    # OrdinaryDiffEq.jl
+    # Corresponding issue: https://github.com/trixi-framework/Trixi.jl/issues/1877
+    @test_allocations(Trixi.rhs_hyperbolic!, semi, sol, 15_000)
 end
 
 @testitem "P4estMesh3D: elixir_mhd_alfven_wave_er.jl" setup=[Setup, P4estMesh3D] tags=[:p4est_part2] begin
